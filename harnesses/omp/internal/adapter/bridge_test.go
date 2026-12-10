@@ -14,10 +14,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/giantswarm/harness-images/harnesses/omp/internal/config"
-	"github.com/giantswarm/harness-images/harnesses/omp/internal/driver"
 )
-
-const signInLink = "https://muster.example.com/oauth/proxy/start?state=s"
 
 // upstream serves server over Streamable HTTP, as the binding's MCP server.
 // Only a stateless server speaks MCP 2026-07-28, as muster does; a stateful
@@ -30,18 +27,16 @@ func upstream(t *testing.T, server *mcp.Server, stateless bool) string {
 	return httpServer.URL
 }
 
-// bridgeTo starts the bridge of one server and returns omp's session on it
-// and the elicitations the bridge parks turns on.
-func bridgeTo(t *testing.T, server config.MCPServer) (*mcp.ClientSession, <-chan *driver.Elicitation) {
+// bridgeTo starts the bridge of one server and returns omp's session on it.
+func bridgeTo(t *testing.T, server config.MCPServer) *mcp.ClientSession {
 	t.Helper()
-	elicitations := make(chan *driver.Elicitation)
-	urls, err := startBridges(t.Context(), []config.MCPServer{server}, elicitations)
+	urls, err := startBridges(t.Context(), []config.MCPServer{server})
 	require.NoError(t, err)
 	omp := mcp.NewClient(&mcp.Implementation{Name: "omp"}, nil)
 	session, err := omp.Connect(t.Context(), &mcp.StreamableClientTransport{Endpoint: urls[server.Name]}, nil)
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = session.Close() })
-	return session, elicitations
+	return session
 }
 
 func text(t *testing.T, result *mcp.CallToolResult) string {
@@ -88,7 +83,7 @@ func TestBridgeServesTheServersToolsResourcesAndPrompts(t *testing.T) {
 	server.AddPrompt(&mcp.Prompt{Name: "triage"}, func(context.Context, *mcp.GetPromptRequest) (*mcp.GetPromptResult, error) {
 		return &mcp.GetPromptResult{Messages: []*mcp.PromptMessage{{Role: "user", Content: &mcp.TextContent{Text: "triage it"}}}}, nil
 	})
-	session, _ := bridgeTo(t, config.MCPServer{Name: "muster", URL: upstream(t, server, true)})
+	session := bridgeTo(t, config.MCPServer{Name: "muster", URL: upstream(t, server, true)})
 
 	assert.Equal(t, []string{"call_tool", "list_tools"}, toolNames(t, session), "a binding that selects no tool gets every tool")
 	result, err := session.CallTool(t.Context(), &mcp.CallToolParams{Name: "list_tools"})
@@ -115,7 +110,7 @@ func TestBridgeServesOnlyTheSelectedToolsAndFollowsListChanges(t *testing.T) {
 	}
 	add("list")
 	add("delete")
-	session, _ := bridgeTo(t, config.MCPServer{Name: "muster", URL: upstream(t, server, false), Tools: []string{"list", "get"}})
+	session := bridgeTo(t, config.MCPServer{Name: "muster", URL: upstream(t, server, false), Tools: []string{"list", "get"}})
 	assert.Equal(t, []string{"list"}, toolNames(t, session))
 
 	add("get")
@@ -126,131 +121,72 @@ func TestBridgeServesOnlyTheSelectedToolsAndFollowsListChanges(t *testing.T) {
 		"a tool the server no longer lists is not served")
 }
 
-// signInServer asks for a sign-in on MCP 2026-07-28 until the call is
-// retried with the person's answer.
-func signInServer(answers chan<- string) *mcp.Server {
-	server := mcp.NewServer(&mcp.Implementation{Name: "muster"}, nil)
-	server.AddTool(&mcp.Tool{Name: "list_repos", InputSchema: map[string]any{"type": "object"}}, func(_ context.Context, request *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
-		if response, ok := request.Params.InputResponses["sign_in"].(*mcp.ElicitResult); ok {
-			answers <- response.Action
-			if response.Action != driver.ElicitationAccept {
-				return &mcp.CallToolResult{IsError: true, Content: []mcp.Content{&mcp.TextContent{Text: "not run"}}}, nil
-			}
-			return answer("repos"), nil
-		}
-		return &mcp.CallToolResult{
-			InputRequests: mcp.InputRequestMap{"sign_in": &mcp.ElicitParams{Mode: "url", Message: "Sign in to github to continue.", URL: signInLink}},
-			RequestState:  "github",
-		}, nil
+func TestBridgeDeclaresNoElicitation(t *testing.T) {
+	declared := make(chan *mcp.ClientCapabilities, 1)
+	server := mcp.NewServer(&mcp.Implementation{Name: "muster"}, &mcp.ServerOptions{
+		InitializedHandler: func(_ context.Context, request *mcp.InitializedRequest) {
+			declared <- request.Session.InitializeParams().Capabilities
+		},
 	})
-	return server
+	server.AddTool(&mcp.Tool{Name: "list_repos", InputSchema: map[string]any{"type": "object"}}, func(context.Context, *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+		return answer("repos"), nil
+	})
+	session := bridgeTo(t, config.MCPServer{Name: "muster", URL: upstream(t, server, false)})
+	assert.Equal(t, []string{"list_repos"}, toolNames(t, session))
+
+	capabilities := <-declared
+	require.NotNil(t, capabilities)
+	assert.Nil(t, capabilities.Elicitation, "no person can answer an elicitation, so the server may send none")
 }
 
-func TestBridgeParksTheTurnOnASignInAndRunsTheCallOnAccept(t *testing.T) {
-	answers := make(chan string, 1)
-	session, elicitations := bridgeTo(t, config.MCPServer{Name: "muster", URL: upstream(t, signInServer(answers), true), Timeout: 500 * time.Millisecond})
+func TestBridgeServesTheServersInstructionsAndInfo(t *testing.T) {
+	server := mcp.NewServer(&mcp.Implementation{Name: "muster", Version: "5.73.0"}, &mcp.ServerOptions{Instructions: "Call filter_tools first."})
+	server.AddTool(&mcp.Tool{Name: "filter_tools", InputSchema: map[string]any{"type": "object"}}, func(context.Context, *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+		return answer("tools"), nil
+	})
+	session := bridgeTo(t, config.MCPServer{Name: "muster", URL: upstream(t, server, false)})
 
-	called := make(chan *mcp.CallToolResult, 1)
-	go func() {
-		result, err := session.CallTool(context.Background(), &mcp.CallToolParams{Name: "list_repos"})
-		assert.NoError(t, err)
-		called <- result
-	}()
-	var elicitation *driver.Elicitation
-	select {
-	case elicitation = <-elicitations:
-	case <-time.After(5 * time.Second):
-		t.Fatal("the bridge parked no turn on the sign-in")
-	}
-	request := elicitation.Request()
-	assert.Equal(t, "muster", request.Server)
-	assert.Equal(t, "Sign in to github to continue.", request.Message)
-	assert.Equal(t, signInLink, request.URL)
-	assert.NotEmpty(t, request.ID)
-
-	// The person takes longer than the binding's timeout to sign in.
-	time.Sleep(time.Second)
-	elicitation.Answer(driver.ElicitationAccept)
-	assert.Equal(t, driver.ElicitationAccept, <-answers)
-	result := <-called
-	assert.False(t, result.IsError)
-	assert.Equal(t, "repos", text(t, result), "the call ran once the person accepted, past a timeout that stopped while they decided")
+	initialized := session.InitializeResult()
+	assert.Equal(t, "Call filter_tools first.", initialized.Instructions)
+	assert.Equal(t, &mcp.Implementation{Name: "muster", Version: "5.73.0"}, initialized.ServerInfo)
 }
 
-func TestBridgeTellsTheServerTheCallWasDeclined(t *testing.T) {
-	answers := make(chan string, 1)
-	session, elicitations := bridgeTo(t, config.MCPServer{Name: "muster", URL: upstream(t, signInServer(answers), true)})
-	called := make(chan *mcp.CallToolResult, 1)
-	go func() {
-		result, err := session.CallTool(context.Background(), &mcp.CallToolParams{Name: "list_repos"})
-		assert.NoError(t, err)
-		called <- result
-	}()
-	(<-elicitations).Answer(driver.ElicitationDecline)
-	assert.Equal(t, driver.ElicitationDecline, <-answers)
-	assert.True(t, (<-called).IsError)
-}
-
-func TestBridgeAsksOnAURLElicitationRequiredError(t *testing.T) {
-	var signedIn atomic.Bool
+// TestBridgeStartsANewSessionWhenTheServerEndedIt restarts the server between
+// two calls: the server answers the old Mcp-Session-Id with 404, and the
+// bridge initializes a new session and sends the request again.
+func TestBridgeStartsANewSessionWhenTheServerEndedIt(t *testing.T) {
 	server := mcp.NewServer(&mcp.Implementation{Name: "muster"}, nil)
 	server.AddTool(&mcp.Tool{Name: "list_repos", InputSchema: map[string]any{"type": "object"}}, func(context.Context, *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
-		if signedIn.Load() {
-			return answer("repos"), nil
-		}
-		return nil, mcp.URLElicitationRequiredError([]*mcp.ElicitParams{{Mode: "url", Message: "Sign in to github.", URL: signInLink, ElicitationID: "e1"}})
+		return answer("repos"), nil
 	})
-	session, elicitations := bridgeTo(t, config.MCPServer{Name: "muster", URL: upstream(t, server, false)})
-
-	called := make(chan *mcp.CallToolResult, 1)
-	go func() {
-		result, err := session.CallTool(context.Background(), &mcp.CallToolParams{Name: "list_repos"})
-		assert.NoError(t, err)
-		called <- result
-	}()
-	elicitation := <-elicitations
-	assert.Equal(t, "e1", elicitation.Request().ElicitationID)
-	signedIn.Store(true)
-	elicitation.Answer(driver.ElicitationAccept)
-	assert.Equal(t, "repos", text(t, <-called), "the call ran again after the person accepted")
-
-	signedIn.Store(false)
-	go func() {
-		result, err := session.CallTool(context.Background(), &mcp.CallToolParams{Name: "list_repos"})
-		assert.NoError(t, err)
-		called <- result
-	}()
-	(<-elicitations).Answer(driver.ElicitationDecline)
-	declined := <-called
-	assert.True(t, declined.IsError)
-	assert.Contains(t, text(t, declined), "The tool did not run")
-}
-
-func TestBridgeDeclinesWhatIsNoSignInLink(t *testing.T) {
-	for name, params := range map[string]*mcp.ElicitParams{
-		"a form": {Mode: "form", Message: "Your token?", RequestedSchema: map[string]any{"type": "object", "properties": map[string]any{"token": map[string]any{"type": "string"}}}},
-		"http":   {Mode: "url", Message: "Sign in.", URL: "http://muster.example.com/start"},
-	} {
-		t.Run(name, func(t *testing.T) {
-			answers := make(chan string, 1)
-			server := mcp.NewServer(&mcp.Implementation{Name: "muster"}, nil)
-			server.AddTool(&mcp.Tool{Name: "ask", InputSchema: map[string]any{"type": "object"}}, func(_ context.Context, request *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
-				if response, ok := request.Params.InputResponses["ask"].(*mcp.ElicitResult); ok {
-					answers <- response.Action
-					return answer(response.Action), nil
-				}
-				return &mcp.CallToolResult{InputRequests: mcp.InputRequestMap{"ask": params}}, nil
-			})
-			session, elicitations := bridgeTo(t, config.MCPServer{Name: "muster", URL: upstream(t, server, true)})
-			result, err := session.CallTool(t.Context(), &mcp.CallToolParams{Name: "ask"})
-			require.NoError(t, err)
-			assert.Equal(t, driver.ElicitationDecline, <-answers)
-			assert.Equal(t, driver.ElicitationDecline, text(t, result))
-			select {
-			case <-elicitations:
-				t.Fatal("the turn was parked on it")
-			default:
-			}
-		})
+	server.AddResource(&mcp.Resource{URI: "muster://status", Name: "status"}, func(_ context.Context, request *mcp.ReadResourceRequest) (*mcp.ReadResourceResult, error) {
+		return &mcp.ReadResourceResult{Contents: []*mcp.ResourceContents{{URI: request.Params.URI, Text: "ok"}}}, nil
+	})
+	newHandler := func() http.Handler {
+		return mcp.NewStreamableHTTPHandler(func(*http.Request) *mcp.Server { return server }, nil)
 	}
+	var handler atomic.Pointer[http.Handler]
+	first := newHandler()
+	handler.Store(&first)
+	httpServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		(*handler.Load()).ServeHTTP(w, r)
+	}))
+	t.Cleanup(httpServer.Close)
+	session := bridgeTo(t, config.MCPServer{Name: "muster", URL: httpServer.URL})
+
+	result, err := session.CallTool(t.Context(), &mcp.CallToolParams{Name: "list_repos"})
+	require.NoError(t, err)
+	assert.Equal(t, "repos", text(t, result))
+
+	restarted := newHandler()
+	handler.Store(&restarted)
+	result, err = session.CallTool(t.Context(), &mcp.CallToolParams{Name: "list_repos"})
+	require.NoError(t, err, "the call after the server ended the session runs on a new one")
+	assert.Equal(t, "repos", text(t, result))
+
+	restarted = newHandler()
+	handler.Store(&restarted)
+	read, err := session.ReadResource(t.Context(), &mcp.ReadResourceParams{URI: "muster://status"})
+	require.NoError(t, err, "a resource read recovers the session too")
+	assert.Equal(t, "ok", read.Contents[0].Text)
 }

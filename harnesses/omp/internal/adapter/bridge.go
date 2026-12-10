@@ -2,23 +2,18 @@ package adapter
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"net"
 	"net/http"
-	"net/url"
 	"sync"
 	"time"
 
-	"github.com/google/uuid"
-	"github.com/modelcontextprotocol/go-sdk/jsonrpc"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
 	"github.com/kagent-dev/kagent/go/pkg/logging"
 
 	"github.com/giantswarm/harness-images/harnesses/omp/internal/config"
-	"github.com/giantswarm/harness-images/harnesses/omp/internal/driver"
 )
 
 const bridgeConnectTimeout = 30 * time.Second
@@ -27,15 +22,14 @@ const bridgeConnectTimeout = 30 * time.Second
 // reaches each one at. The bridge is omp's MCP client towards the server: it
 // calls the server with the binding's headers (a Secret-backed header, and
 // the Authorization of a server that takes the Actor's JWT, stay the
-// placeholder the egress gateway replaces), serves omp only the tools the
-// binding selects, and declares URL mode elicitation, so a sign-in link the
-// server asks for goes to the driver's answer and never to the model.
-func startBridges(ctx context.Context, servers []config.MCPServer, elicitations chan<- *driver.Elicitation) (map[string]string, error) {
+// placeholder the egress gateway replaces) and serves omp only the tools the
+// binding selects.
+func startBridges(ctx context.Context, servers []config.MCPServer) (map[string]string, error) {
 	mux := http.NewServeMux()
 	urls := map[string]string{}
 	var bridges []*mcpBridge
 	for _, server := range servers {
-		bridge := newMCPBridge(ctx, server, elicitations)
+		bridge := newMCPBridge(ctx, server)
 		bridges = append(bridges, bridge)
 		path := "/" + server.Name
 		mux.Handle(path, mcp.NewStreamableHTTPHandler(bridge.serverFor, nil))
@@ -73,11 +67,10 @@ func startBridges(ctx context.Context, servers []config.MCPServer, elicitations 
 // server's tools, resources, resource templates and prompts as the server
 // lists them.
 type mcpBridge struct {
-	ctx          context.Context
-	upstream     config.MCPServer
-	client       *mcp.Client
-	http         *http.Client
-	elicitations chan<- *driver.Elicitation
+	ctx      context.Context
+	upstream config.MCPServer
+	client   *mcp.Client
+	http     *http.Client
 
 	mu      sync.Mutex
 	session *mcp.ClientSession
@@ -89,19 +82,18 @@ type mcpBridge struct {
 	served map[string]map[string]bool
 }
 
-func newMCPBridge(ctx context.Context, upstream config.MCPServer, elicitations chan<- *driver.Elicitation) *mcpBridge {
+func newMCPBridge(ctx context.Context, upstream config.MCPServer) *mcpBridge {
 	b := &mcpBridge{
-		ctx: ctx, upstream: upstream, elicitations: elicitations,
+		ctx: ctx, upstream: upstream,
 		http: &http.Client{Transport: headerTransport{
 			headers: upstream.Headers, base: http.DefaultTransport,
 		}},
 		served: map[string]map[string]bool{},
 	}
+	// The client declares no elicitation: no person can be asked during a
+	// turn, and a client that declares a mode must present its requests to
+	// the user, so the server may not send any.
 	b.client = mcp.NewClient(&mcp.Implementation{Name: "kagent-omp", Version: "1"}, &mcp.ClientOptions{
-		Capabilities: &mcp.ClientCapabilities{
-			Elicitation: &mcp.ElicitationCapabilities{URL: &mcp.URLElicitationCapabilities{}},
-		},
-		ElicitationHandler:         b.elicit,
 		ToolListChangedHandler:     func(context.Context, *mcp.ToolListChangedRequest) { b.resync() },
 		ResourceListChangedHandler: func(context.Context, *mcp.ResourceListChangedRequest) { b.resync() },
 		PromptListChangedHandler:   func(context.Context, *mcp.PromptListChangedRequest) { b.resync() },
@@ -123,8 +115,10 @@ func (b *mcpBridge) serverFor(*http.Request) *mcp.Server {
 		logging.FromContext(b.ctx).ErrorContext(b.ctx, "mcp bridge cannot reach its server", "server", b.upstream.Name, "error", err)
 		return nil
 	}
-	server := mcp.NewServer(&mcp.Implementation{Name: b.upstream.Name, Version: "1"}, &mcp.ServerOptions{
-		Capabilities: mirroredCapabilities(session.InitializeResult()),
+	initialized := session.InitializeResult()
+	server := mcp.NewServer(serverInfo(initialized, b.upstream.Name), &mcp.ServerOptions{
+		Capabilities: mirroredCapabilities(initialized),
+		Instructions: initialized.Instructions,
 	})
 	if err := b.sync(session, server); err != nil {
 		logging.FromContext(b.ctx).ErrorContext(b.ctx, "mcp bridge cannot list its server", "server", b.upstream.Name, "error", err)
@@ -132,6 +126,15 @@ func (b *mcpBridge) serverFor(*http.Request) *mcp.Server {
 	}
 	b.server = server
 	return server
+}
+
+// serverInfo is the server's own implementation name and version, so omp
+// sees the server it reaches through the bridge.
+func serverInfo(initialized *mcp.InitializeResult, name string) *mcp.Implementation {
+	if initialized.ServerInfo != nil && initialized.ServerInfo.Name != "" {
+		return initialized.ServerInfo
+	}
+	return &mcp.Implementation{Name: name, Version: "1"}
 }
 
 // mirroredCapabilities are the capabilities omp is served: tools always, and
@@ -244,120 +247,49 @@ func (b *mcpBridge) prune(kind string, listed map[string]bool, remove func(...st
 	b.served[kind] = listed
 }
 
-// call forwards one call of a served tool. The binding's timeout bounds the
-// call, except while a URL elicitation of it waits on the driver's answer. A
-// server on MCP 2025-11-25 answers a call that needs a sign-in with -32042:
-// the driver is asked the same way and, once it accepted, the call runs once
-// more.
+// call forwards one call of a served tool, bounded by the binding's timeout.
 func (b *mcpBridge) call(ctx context.Context, request *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
-	ctx, deadline := withCallDeadline(ctx, b.upstream.Timeout)
-	defer deadline.stop()
-	params := &mcp.CallToolParams{Name: request.Params.Name, Arguments: request.Params.Arguments}
-	result, err := b.callTool(ctx, params)
-	elicitation := urlElicitationRequired(err)
-	if elicitation == nil {
-		return result, err
+	if b.upstream.Timeout > 0 {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, b.upstream.Timeout)
+		defer cancel()
 	}
-	if action := b.ask(ctx, elicitation); action != driver.ElicitationAccept {
-		return notRun(b.upstream.Name, action), nil
-	}
-	return b.callTool(ctx, params)
-}
-
-func (b *mcpBridge) callTool(ctx context.Context, params *mcp.CallToolParams) (*mcp.CallToolResult, error) {
-	session, err := b.connection()
-	if err != nil {
-		return nil, err
-	}
-	result, err := session.CallTool(ctx, params)
-	if errors.Is(err, mcp.ErrConnectionClosed) {
-		if session, err = b.reconnect(session); err != nil {
-			return nil, err
-		}
-		result, err = session.CallTool(ctx, params)
-	}
-	return result, err
+	return forward(b, func(session *mcp.ClientSession) (*mcp.CallToolResult, error) {
+		return session.CallTool(ctx, &mcp.CallToolParams{Name: request.Params.Name, Arguments: request.Params.Arguments})
+	})
 }
 
 func (b *mcpBridge) readResource(ctx context.Context, request *mcp.ReadResourceRequest) (*mcp.ReadResourceResult, error) {
-	session, err := b.connection()
-	if err != nil {
-		return nil, err
-	}
-	return session.ReadResource(ctx, &mcp.ReadResourceParams{URI: request.Params.URI})
+	return forward(b, func(session *mcp.ClientSession) (*mcp.ReadResourceResult, error) {
+		return session.ReadResource(ctx, &mcp.ReadResourceParams{URI: request.Params.URI})
+	})
 }
 
 func (b *mcpBridge) getPrompt(ctx context.Context, request *mcp.GetPromptRequest) (*mcp.GetPromptResult, error) {
+	return forward(b, func(session *mcp.ClientSession) (*mcp.GetPromptResult, error) {
+		return session.GetPrompt(ctx, &mcp.GetPromptParams{Name: request.Params.Name, Arguments: request.Params.Arguments})
+	})
+}
+
+// forward sends one request on the server's session. When the server has
+// ended the session (HTTP 404 on its Mcp-Session-Id) or the connection is
+// closed, the bridge initializes a new session and sends the request once
+// more, as the Streamable HTTP transport requires of a client.
+func forward[R any](b *mcpBridge, send func(*mcp.ClientSession) (R, error)) (R, error) {
 	session, err := b.connection()
 	if err != nil {
-		return nil, err
+		var zero R
+		return zero, err
 	}
-	return session.GetPrompt(ctx, &mcp.GetPromptParams{Name: request.Params.Name, Arguments: request.Params.Arguments})
-}
-
-// elicit answers the server's elicitation during a tool call (MCP
-// 2026-07-28 asks through the call's input requests). A URL elicitation goes
-// to the driver; a form is declined, as what was typed would reach the model;
-// an elicitation outside a tool call has no turn to answer it and is declined
-// too.
-func (b *mcpBridge) elicit(ctx context.Context, request *mcp.ElicitRequest) (*mcp.ElicitResult, error) {
-	if request.Params.Mode != "url" || callDeadlineFrom(ctx) == nil {
-		return &mcp.ElicitResult{Action: driver.ElicitationDecline}, nil
-	}
-	return &mcp.ElicitResult{Action: b.ask(ctx, request.Params)}, nil
-}
-
-// ask hands a URL elicitation to the driver and returns its action: decline
-// for a link that is not https, cancel when omp stops waiting. The call's
-// deadline does not run while the answer is pending.
-func (b *mcpBridge) ask(ctx context.Context, params *mcp.ElicitParams) string {
-	link, err := url.Parse(params.URL)
-	if err != nil || link.Scheme != "https" || link.Host == "" {
-		return driver.ElicitationDecline
-	}
-	if deadline := callDeadlineFrom(ctx); deadline != nil {
-		deadline.pause()
-		defer deadline.resume()
-	}
-	elicitation := driver.NewElicitation(&driver.URLElicitationRequest{
-		ID: uuid.NewString(), Server: b.upstream.Name, Message: params.Message,
-		URL: params.URL, ElicitationID: params.ElicitationID,
-	})
-	select {
-	case b.elicitations <- elicitation:
-	case <-ctx.Done():
-		return driver.ElicitationCancel
-	}
-	return elicitation.Wait(ctx)
-}
-
-// urlElicitationRequired reads the URL elicitation of a -32042 error, the
-// answer of a server on MCP 2025-11-25 to a call that needs the person.
-func urlElicitationRequired(err error) *mcp.ElicitParams {
-	var rpcErr *jsonrpc.Error
-	if !errors.As(err, &rpcErr) || rpcErr.Code != mcp.CodeURLElicitationRequired || len(rpcErr.Data) == 0 {
-		return nil
-	}
-	var data struct {
-		Elicitations []mcp.ElicitParams `json:"elicitations"`
-	}
-	if json.Unmarshal(rpcErr.Data, &data) != nil {
-		return nil
-	}
-	for _, elicitation := range data.Elicitations {
-		if elicitation.Mode == "url" && elicitation.URL != "" {
-			return &elicitation
+	result, err := send(session)
+	if errors.Is(err, mcp.ErrSessionMissing) || errors.Is(err, mcp.ErrConnectionClosed) {
+		if session, err = b.reconnect(session); err != nil {
+			var zero R
+			return zero, err
 		}
+		result, err = send(session)
 	}
-	return nil
-}
-
-// notRun is the result of a call whose elicitation was not accepted.
-func notRun(server, action string) *mcp.CallToolResult {
-	return &mcp.CallToolResult{
-		IsError: true,
-		Content: []mcp.Content{&mcp.TextContent{Text: fmt.Sprintf("The tool did not run: %s's request to open a link was answered %s.", server, action)}},
-	}
+	return result, err
 }
 
 func (b *mcpBridge) connection() (*mcp.ClientSession, error) {
@@ -401,61 +333,6 @@ func (b *mcpBridge) close() {
 		_ = b.session.Close()
 		b.session = nil
 	}
-}
-
-// callDeadline is a tool call's timeout that stops while an elicitation of
-// the call waits on its answer. Zero is no timeout.
-type callDeadline struct {
-	mu      sync.Mutex
-	cancel  context.CancelFunc
-	timer   *time.Timer
-	left    time.Duration
-	started time.Time
-	paused  int
-}
-
-type callDeadlineKey struct{}
-
-func withCallDeadline(ctx context.Context, timeout time.Duration) (context.Context, *callDeadline) {
-	ctx, cancel := context.WithCancel(ctx)
-	deadline := &callDeadline{cancel: cancel, left: timeout, started: time.Now()}
-	if timeout > 0 {
-		deadline.timer = time.AfterFunc(timeout, cancel)
-	}
-	return context.WithValue(ctx, callDeadlineKey{}, deadline), deadline
-}
-
-func callDeadlineFrom(ctx context.Context) *callDeadline {
-	deadline, _ := ctx.Value(callDeadlineKey{}).(*callDeadline)
-	return deadline
-}
-
-func (d *callDeadline) pause() {
-	d.mu.Lock()
-	defer d.mu.Unlock()
-	d.paused++
-	if d.paused == 1 && d.timer != nil && d.timer.Stop() {
-		d.left -= time.Since(d.started)
-	}
-}
-
-func (d *callDeadline) resume() {
-	d.mu.Lock()
-	defer d.mu.Unlock()
-	d.paused--
-	if d.paused == 0 && d.timer != nil {
-		d.started = time.Now()
-		d.timer.Reset(max(d.left, 0))
-	}
-}
-
-func (d *callDeadline) stop() {
-	d.mu.Lock()
-	defer d.mu.Unlock()
-	if d.timer != nil {
-		d.timer.Stop()
-	}
-	d.cancel()
 }
 
 // headerTransport sets a binding's headers on every request to its server.

@@ -1,8 +1,9 @@
 # omp Harness
 
 The omp Harness runs [oh-my-pi](https://github.com/can1357/oh-my-pi) (omp)
-`18.22.2` as a bring-your-own Harness. Kagent has no omp runtime, so a `Harness`
-names the `omp-harness` image by digest with `workload.command` set, and the
+`18.22.2` as a bring-your-own (BYO) Harness. Kagent has no omp runtime, so a `Harness`
+with `byo: {}` names the `gsoci.azurecr.io/giantswarm/harness-images/omp` image by
+digest with `workload.command` set, and the
 controller compiles the Agent into the ADK configuration (`kagent.config.v1.ADKConfig`)
 it gives every BYO Harness in the bootstrap bundle that `KAGENT_BOOTSTRAP_JSON`
 identifies. The image serves Kagent's private A2A contract, `/readyz` and the
@@ -32,16 +33,19 @@ the Actor's omp session under `/data/omp`.
   bridge, the harness's MCP client towards the server: it holds the server's
   headers and timeout, serves omp the server's tools (only the selected ones
   when the binding selects tools, as omp has no MCP allowlist), resources,
-  resource templates and prompts, and follows their list changes. A server
+  resource templates and prompts, and follows their list changes. omp sees
+  the server's own `serverInfo` and `instructions`. When the server ends the
+  MCP session (HTTP 404 on its `Mcp-Session-Id`), the bridge initializes a new
+  session and sends the request again. A server
   that takes the Actor's JWT carries the compiled placeholder
   `Authorization: Bearer kagent-credential-injected` among its headers, which
   the gateway replaces.
-- MCP URL mode elicitations, such as an MCP gateway's sign-in link, are
-  declined: the bridge declares `elicitation.url`, and a URL elicitation
-  during a tool call (an `input_required` result on MCP 2026-07-28, `-32042`
-  on 2025-11-25) ends the call without running it, as the runtime has no input
-  request to ask the person with. A form and an elicitation outside a tool
-  call are declined too. omp never sees the link.
+- No MCP elicitation. The runtime has no input request to ask the person
+  with, and a client that declares an elicitation mode must present each
+  request to the user, so the bridge declares no `elicitation` capability and
+  servers send none. A server that needs a sign-in answers the tool call
+  in its own way; muster answers `auth_required` with the sign-in link in the
+  tool result, which omp shows the model.
 - Standalone skills and the skills an Agent selects from Agent Plugins
   (`plugin.json` at the package root), written to omp's user skills directory
   by the shared materialiser; a plugin's unselected skills are not loaded.
@@ -53,8 +57,8 @@ the Actor's omp session under `/data/omp`.
   where the kagent runtime gives each subagent its own. Their origins must be
   among the Agent's egress origins.
 - Shared subagent bindings (an AgentTemplate's `tools[].subAgent`), each an
-  omp user task agent, `~/.omp/agent/agents/<binding>.md` under omp's home,
-  that the root reaches through omp's `task` tool: the binding's name and
+  omp user task agent, `agents/<binding>.md` in omp's agent directory
+  (`PI_CODING_AGENT_DIR`), that the root reaches through omp's `task` tool: the binding's name and
   description, the child's instruction as its prompt and its model as
   `kagent/<model>`. A child must use the root's ModelConfig settings but the
   model (base URL, headers, `maxTokens`), as on the claude and codex
@@ -123,11 +127,14 @@ version the harness accepts. Renovate moves both with every omp release;
 
 `go test ./...` in this directory runs the unit tests. The integration tests run the
 pinned omp against a fake Anthropic endpoint, an MCP server and a workspace
-carrying hostile omp, Claude and Codex configuration, and against a server
-that asks for a sign-in (the turn parked, accepted after omp's default MCP
-timeout, declined, cancelled). The release binary is linked against musl;
-on a glibc host run the test binary in an Alpine container with `libstdc++`:
+carrying hostile omp, Claude and Codex configuration. They run when
+`KAGENT_OMP_BINARY` names an omp binary and are skipped otherwise. The release
+binary is linked against musl, so run them inside the image, as the `Harness
+integration tests` workflow does on every pull request:
 
 ```sh
-KAGENT_OMP_BINARY=/path/to/omp-linux-x64 go test ./...
+docker build -t harness-omp:test -f harnesses/omp/Dockerfile harnesses   # from the repository root
+CGO_ENABLED=0 go test -c -o adapter.test ./internal/adapter              # in this directory
+docker run --rm -v "$PWD/adapter.test:/adapter.test:ro" -e KAGENT_OMP_BINARY=/usr/local/bin/omp \
+  -e HOME=/tmp --entrypoint /adapter.test harness-omp:test -test.run '^TestOmp'
 ```

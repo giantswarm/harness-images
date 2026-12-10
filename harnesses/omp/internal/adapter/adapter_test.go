@@ -117,11 +117,9 @@ func TestWriteRestoresTamperedFiles(t *testing.T) {
 	assert.Equal(t, "Be brief.", string(instruction))
 }
 
-// The bridges outlive a turn, so the placeholder follows the hosts of the turn
-// omp runs, request by request.
 func TestWriteSharedAgentsReplacesTheAgentDirectory(t *testing.T) {
 	p := newPaths(t.TempDir())
-	assert.Equal(t, filepath.Join(p.home, ".omp", "agent", "agents"), p.agents, "omp reads user agents under its home")
+	assert.Equal(t, filepath.Join(p.agent, "agents"), p.agents, "omp reads user agents from its agent directory")
 	require.NoError(t, os.MkdirAll(p.agents, 0o700))
 	require.NoError(t, os.WriteFile(filepath.Join(p.agents, "removed.md"), []byte("---\nname: removed\n---\n"), 0o600))
 

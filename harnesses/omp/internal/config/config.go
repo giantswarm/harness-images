@@ -109,7 +109,7 @@ var sharedAgentName = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]*$`)
 // reservedAgentNames are the names omp gives its own sessions and bundled task
 // agents. omp ignores an agent file named main or sub, and a user agent of a
 // bundled agent's name replaces it, the default task agent included.
-var reservedAgentNames = []string{"main", "sub", "task", "sonic", "scout", "reviewer", "security-reviewer", "seance"}
+var reservedAgentNames = []string{"main", "sub", "task", "sonic", "scout", "reviewer", "security-reviewer"}
 
 // Parse decodes the configuration document of the bootstrap bundle. lookupEnv
 // resolves the __KAGENT_ENV[NAME]__ tokens the compiler writes for

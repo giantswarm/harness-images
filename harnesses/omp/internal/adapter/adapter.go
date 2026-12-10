@@ -15,7 +15,7 @@ import (
 
 	"github.com/kagent-dev/kagent/go/api/bootstrap"
 	"github.com/kagent-dev/kagent/go/core/pkg/agentplugins"
-	utils "github.com/kagent-dev/kagent/go/harness/runtime/procutil"
+	"github.com/kagent-dev/kagent/go/harness/runtime/procutil"
 	"github.com/kagent-dev/kagent/go/pkg/toolpath"
 
 	"github.com/giantswarm/harness-images/harnesses/omp/internal/config"
@@ -48,7 +48,7 @@ const (
 var disabledSources = []string{
 	"agent-plugins", "agents", "agents-md", "claude", "claude-md", "claude-plugins", "cline", "codex",
 	"cursor", "custom-context", "gemini", "github", "mcp-json", "omp-plugins", "opencode", "skillshare",
-	"ssh-json", "vscode", "windsurf",
+	"ssh-config", "ssh-json", "vscode", "windsurf",
 	"ollama", "llama.cpp", "lm-studio",
 }
 
@@ -71,8 +71,8 @@ func New(ctx context.Context, input Input) (*driver.ProcessDriver, error) {
 		return nil, fmt.Errorf("workspace and durable directories must be absolute paths")
 	}
 	paths := newPaths(input.DurableDir)
-	for _, directory := range []string{input.Workspace, paths.home, paths.agent, paths.skills, paths.sessions, filepath.Dir(paths.agents)} {
-		if err := utils.EnsurePrivateDir(directory); err != nil {
+	for _, directory := range []string{input.Workspace, paths.home, paths.agent, paths.skills, paths.sessions} {
+		if err := procutil.EnsurePrivateDir(directory); err != nil {
 			return nil, fmt.Errorf("prepare omp directory %q: %w", directory, err)
 		}
 	}
@@ -85,8 +85,7 @@ func New(ctx context.Context, input Input) (*driver.ProcessDriver, error) {
 			return nil, err
 		}
 	}
-	elicitations := make(chan *driver.Elicitation)
-	bridged, err := startBridges(ctx, cfg.MCPServers, elicitations)
+	bridged, err := startBridges(ctx, cfg.MCPServers)
 	if err != nil {
 		return nil, err
 	}
@@ -110,7 +109,7 @@ func New(ctx context.Context, input Input) (*driver.ProcessDriver, error) {
 		Workspace: input.Workspace, SessionDir: paths.sessions,
 		Environment:   nativeEnvironment(input.Environment, paths, heldByBridges(cfg.MCPServers, bridged)),
 		MaxFrameBytes: maxFrameBytes, MaxStderrBytes: maxStderrBytes, InterruptGrace: interruptGrace,
-		Prepare: prepare, Elicitations: elicitations,
+		Prepare: prepare,
 	}), nil
 }
 
@@ -124,21 +123,21 @@ func (files ompFiles) write(paths paths, instruction string) error {
 		if err != nil {
 			return fmt.Errorf("encode omp file %q: %w", path, err)
 		}
-		if err := utils.ReplacePrivateFile(path, append(encoded, '\n')); err != nil {
+		if err := procutil.ReplacePrivateFile(path, append(encoded, '\n')); err != nil {
 			return fmt.Errorf("materialize omp file %q: %w", path, err)
 		}
 	}
-	if err := utils.ReplacePrivateFile(paths.instruction, []byte(instruction)); err != nil {
+	if err := procutil.ReplacePrivateFile(paths.instruction, []byte(instruction)); err != nil {
 		return fmt.Errorf("materialize omp instruction: %w", err)
 	}
 	return nil
 }
 
 // paths are omp's locations under the durable directory: its home (logs,
-// native modules, run state), its agent directory (configuration and skills)
-// and the session directory a resumed turn reads its conversation from. omp
-// reads user task agents from $HOME/.omp/agent/agents whatever
-// PI_CODING_AGENT_DIR says, so they live under the home.
+// native modules, run state), its agent directory (configuration, skills and
+// user task agents) and the session directory a resumed turn reads its
+// conversation from. omp reads user task agents from the agents directory of
+// its agent directory, the one PI_CODING_AGENT_DIR names.
 type paths struct {
 	home, agent, skills, agents, sessions, overlay, models, mcp, instruction string
 	// packages holds this start's fetched sources; pluginData the plugins'
@@ -152,7 +151,7 @@ func newPaths(durableDir string) paths {
 	home := filepath.Join(root, "home")
 	return paths{
 		home: home, agent: agent, skills: filepath.Join(agent, "skills"),
-		agents:   filepath.Join(home, ".omp", "agent", "agents"),
+		agents:   filepath.Join(agent, "agents"),
 		sessions: filepath.Join(root, "sessions"), overlay: filepath.Join(agent, "kagent.yml"),
 		models: filepath.Join(agent, "models.yml"), mcp: filepath.Join(agent, "mcp.json"),
 		instruction: filepath.Join(agent, "instruction.md"),
@@ -313,7 +312,7 @@ func materializeSkills(ctx context.Context, cfg config.Config, paths paths) (*ag
 	if err := os.RemoveAll(paths.packages); err != nil {
 		return nil, fmt.Errorf("reset omp plugin packages: %w", err)
 	}
-	if err := utils.EnsurePrivateDir(paths.skills); err != nil {
+	if err := procutil.EnsurePrivateDir(paths.skills); err != nil {
 		return nil, fmt.Errorf("prepare omp skills: %w", err)
 	}
 	if cfg.Skills == nil {
@@ -373,7 +372,7 @@ func writeSharedAgents(paths paths, agents []config.SharedAgent) error {
 	if err := os.RemoveAll(paths.agents); err != nil {
 		return fmt.Errorf("reset omp agents: %w", err)
 	}
-	if err := utils.EnsurePrivateDir(paths.agents); err != nil {
+	if err := procutil.EnsurePrivateDir(paths.agents); err != nil {
 		return fmt.Errorf("prepare omp agents: %w", err)
 	}
 	for _, agent := range agents {
@@ -385,7 +384,7 @@ func writeSharedAgents(paths paths, agents []config.SharedAgent) error {
 			return fmt.Errorf("encode omp agent %q: %w", agent.Name, err)
 		}
 		contents := "---\n" + string(header) + "\n---\n\n" + agent.Instruction + "\n"
-		if err := utils.ReplacePrivateFile(filepath.Join(paths.agents, agent.Name+".md"), []byte(contents)); err != nil {
+		if err := procutil.ReplacePrivateFile(filepath.Join(paths.agents, agent.Name+".md"), []byte(contents)); err != nil {
 			return fmt.Errorf("materialize omp agent %q: %w", agent.Name, err)
 		}
 	}

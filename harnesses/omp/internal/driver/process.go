@@ -14,7 +14,7 @@ import (
 
 	apia2a "github.com/kagent-dev/kagent/go/api/a2a"
 	"github.com/kagent-dev/kagent/go/harness/runtime"
-	utils "github.com/kagent-dev/kagent/go/harness/runtime/procutil"
+	"github.com/kagent-dev/kagent/go/harness/runtime/procutil"
 	"github.com/kagent-dev/kagent/go/harness/workspace"
 )
 
@@ -35,10 +35,6 @@ type ProcessConfig struct {
 	// directory its configuration lives in, so the adapter rewrites the files
 	// it owns and one turn cannot change the next turn's tools or providers.
 	Prepare func() error
-	// Elicitations are the URL elicitations the bridge holds one of omp's
-	// tool calls open for. The runtime has no input request to ask the person
-	// with, so the driver declines each and the call does not run.
-	Elicitations <-chan *Elicitation
 }
 
 // ProcessDriver starts one omp process per turn. The conversation lives in
@@ -53,7 +49,7 @@ type processSession struct {
 	stdin   io.WriteCloser
 	client  *rpcClient
 	wait    <-chan error
-	stderr  *utils.BoundedBuffer
+	stderr  *procutil.BoundedBuffer
 }
 
 // NewProcessDriver constructs an omp process driver.
@@ -176,7 +172,7 @@ func (d *ProcessDriver) start(ctx context.Context, continuationID, directory str
 	}
 	command := exec.Command(executable, args...)
 	command.Dir, command.Env = directory, workspace.TrustMirrors(workspace.DispatchFrom(ctx), d.config.Environment)
-	utils.ConfigureProcessGroup(command)
+	procutil.ConfigureProcessGroup(command)
 	stdin, err := command.StdinPipe()
 	if err != nil {
 		return nil, fmt.Errorf("open omp stdin: %w", err)
@@ -185,7 +181,7 @@ func (d *ProcessDriver) start(ctx context.Context, continuationID, directory str
 	if err != nil {
 		return nil, fmt.Errorf("open omp stdout: %w", err)
 	}
-	stderr := utils.NewBoundedBuffer(d.config.MaxStderrBytes)
+	stderr := procutil.NewBoundedBuffer(d.config.MaxStderrBytes)
 	command.Stderr = stderr
 	if err := command.Start(); err != nil {
 		return nil, fmt.Errorf("start omp: %w", err)
@@ -218,8 +214,6 @@ func (d *ProcessDriver) consume(ctx context.Context, session *processSession, tr
 			// abort ends the run; the session file keeps what omp recorded.
 			_, _ = session.client.send("abort", "")
 			return ctx.Err()
-		case elicitation := <-d.config.Elicitations:
-			elicitation.Answer(ElicitationDecline)
 		case result, ok := <-session.client.frames:
 			if !ok {
 				return d.exited(session)
@@ -259,11 +253,11 @@ func (d *ProcessDriver) stop(session *processSession) {
 		return
 	case <-time.After(d.config.InterruptGrace):
 	}
-	_ = utils.TerminateProcessGroup(session.command.Process)
+	_ = procutil.TerminateProcessGroup(session.command.Process)
 	select {
 	case <-session.wait:
 	case <-time.After(d.config.InterruptGrace):
-		_ = utils.KillProcessGroup(session.command.Process)
+		_ = procutil.KillProcessGroup(session.command.Process)
 		<-session.wait
 	}
 }
@@ -275,7 +269,7 @@ func cancelDialog(client *rpcClient, f frame) error {
 	return client.write(uiCancel{Type: "extension_ui_response", ID: f.ID, Cancelled: true})
 }
 
-func (d *ProcessDriver) protocolError(err error, stderr *utils.BoundedBuffer) error {
+func (d *ProcessDriver) protocolError(err error, stderr *procutil.BoundedBuffer) error {
 	message := strings.TrimSpace(stderr.String())
 	if message == "" {
 		return err
