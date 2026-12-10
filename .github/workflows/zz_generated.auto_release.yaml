@@ -6,11 +6,11 @@
 #
 # yamllint disable rule:truthy
 # Push-based release tagger of a multi-image repository: one image per
-# toolchains/<name>/ directory holding a Dockerfile, each released as its own
+# harnesses/<name>/ directory holding a Dockerfile, each released as its own
 # <name>/vX.Y.Z line.
 #
 # On every push to main, each image whose directory, or a file under
-# toolchains/ outside every image directory (the build files the images share),
+# harnesses/ outside every image directory (the build files the images share),
 # was added, changed or removed since the image's latest <name>/vX.Y.Z tag
 # gets its next tag and a GitHub Release. An image directory is one holding a
 # Dockerfile at the pushed commit or at that tag, so removing an image
@@ -51,7 +51,7 @@ jobs:
       contents: write       # push the tags and create the GitHub Releases
       statuses: read        # watch for the tags' CircleCI builds
     env:
-      IMAGES_DIR: toolchains
+      IMAGES_DIR: harnesses
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
