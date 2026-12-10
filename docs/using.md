@@ -1,8 +1,8 @@
 # Using a harness image
 
 A BYO harness is a kagent `Harness` with `byo: {}`, the image pinned by
-digest and the command to start. kagent refuses a BYO `Harness` without a
-command.
+digest and the command to start. kagent refuses a BYO `Harness` without
+`workload.image` or `workload.command`.
 
 ```yaml
 apiVersion: api.kagent.dev/v1alpha3
@@ -10,8 +10,6 @@ kind: Harness
 metadata:
   name: omp
   namespace: kagent
-  annotations:
-    ui.giantswarm.io/display-name: oh-my-pi
 spec:
   byo: {}
   workload:
@@ -24,15 +22,17 @@ spec:
       location: s3://<bucket>/kagent/
 ```
 
-On Giant Swarm installations the agent-platform chart renders this resource;
-you do not apply it by hand.
+`kagent-default` is the Substrate worker pool the agent-platform chart
+creates (`kagent.substrateWorkerPool.name`). The chart does not render the omp
+`Harness` yet; until it does, apply it yourself on a lab running the kagent
+version the image was built against.
 
 ## What kagent gives the image
 
-- The bootstrap bundle: the compiled agent configuration
-  (`kagent.config.v1.ADKConfig`, the same document kagent gives every BYO
-  harness) and the agent card. `bootstrap.FromEnvironment` from kagent's
-  `go/adk/pkg/bootstrap` reads it.
+- The bootstrap bundle, which the `KAGENT_BOOTSTRAP_JSON` variable locates:
+  the compiled agent configuration (`kagent.config.v1.ADKConfig`, the same
+  document kagent gives every BYO harness) and the agent card.
+  `bootstrap.FromEnvironment` from kagent's `go/adk/pkg/bootstrap` reads it.
 - Environment variables the controller compiles, with credentials as
   placeholders that the egress gateway replaces on the way out. The image never
   holds a real API key or token.

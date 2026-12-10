@@ -16,8 +16,9 @@ private A2A contract, and this repository builds Giant Swarm's.
 - The harnesses import kagent's harness runtime packages from Giant Swarm's
   kagent fork, [giantswarm/kagent-upstream](https://github.com/giantswarm/kagent-upstream).
   An image only works with the kagent version it was built against.
-- The agent-platform chart renders a `Harness` that points at the image by
-  digest. kagent's controller then hands each session its configuration.
+- A `Harness` with `byo: {}` points at the image by digest, and kagent's
+  controller hands each session its configuration. The agent-platform chart
+  does not render the `Harness` yet.
 
 ## Documentation
 
