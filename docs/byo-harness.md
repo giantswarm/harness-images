@@ -1,8 +1,9 @@
-# Using a harness image
+# BYO Harness
 
-A BYO harness is a kagent `Harness` with `byo: {}`, the image pinned by
-digest and the command to start. kagent refuses a BYO `Harness` without
-`workload.image` or `workload.command`.
+An image of this repository runs as a kagent bring-your-own (BYO) Harness: a
+`Harness` with `byo: {}`, the image pinned by digest and the command to
+start. kagent refuses a BYO `Harness` without `workload.image` or
+`workload.command`.
 
 ```yaml
 apiVersion: api.kagent.dev/v1alpha3

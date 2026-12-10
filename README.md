@@ -22,7 +22,7 @@ private A2A contract, and this repository builds Giant Swarm's.
 
 ## Documentation
 
-- [Using a harness image](docs/using.md): the `Harness` resource and what kagent
+- [BYO Harness](docs/byo-harness.md): the `Harness` resource and what kagent
   gives the image.
 - [Releases and the kagent pin](docs/releases.md): image tags, versions and
   moving to a new kagent.
