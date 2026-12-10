@@ -15,7 +15,10 @@ type recordingSink struct {
 	text    strings.Builder
 	calls   []runtime.ToolCall
 	results []runtime.ToolResult
+	models  []runtime.ModelCall
 }
+
+func (s *recordingSink) ModelCall(event runtime.ModelCall) { s.models = append(s.models, event) }
 
 func (*recordingSink) SessionStarted(runtime.SessionStarted) error { return nil }
 func (*recordingSink) Notice(runtime.Notice) error                 { return nil }
@@ -137,16 +140,15 @@ func TestTranslateRejectsMalformedEvent(t *testing.T) {
 }
 
 func TestTurnUsage(t *testing.T) {
-	stats := func(messages, input, output, cacheRead, cacheWrite int, cost float64) sessionStats {
+	stats := func(input, output, cacheRead, cacheWrite int64) sessionStats {
 		var s sessionStats
-		s.AssistantMessages, s.Cost = messages, cost
 		s.Tokens.Input, s.Tokens.Output, s.Tokens.CacheRead, s.Tokens.CacheWrite = input, output, cacheRead, cacheWrite
 		return s
 	}
-	usage := turnUsage(stats(2, 300, 40, 100, 50, 0.25), stats(5, 400, 47, 120, 80, 0.75))
-	cost := 0.5
-	assert.Equal(t, &runtime.Usage{
-		TotalCostUSD: &cost, NumTurns: 3,
-		InputTokens: 100 + 20 + 30, CachedTokens: 20, OutputTokens: 7,
+	usage := turnUsage(stats(300, 40, 100, 50), stats(400, 47, 120, 80))
+	assert.Equal(t, runtime.ModelCall{
+		Provider:    "anthropic",
+		InputTokens: 100 + 20 + 30, CacheReadTokens: 20, CacheWriteTokens: 30, OutputTokens: 7,
+		UsageOnly: true,
 	}, usage, "the turn's usage is the difference, every prompt token counted as input")
 }

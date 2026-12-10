@@ -13,7 +13,7 @@ import (
 	"github.com/a2aproject/a2a-go/v2/a2asrv"
 	"github.com/stretchr/testify/require"
 
-	"github.com/kagent-dev/kagent/go/api/adk"
+	apia2a "github.com/kagent-dev/kagent/go/api/a2a"
 	"github.com/kagent-dev/kagent/go/harness/runtime"
 )
 
@@ -68,7 +68,7 @@ cat >/dev/null
 			"GH_TOKEN=github-sentinel", "GITLAB_TOKEN=gitlab-sentinel", "GLAB_IS_OAUTH2=true", "GITLAB_HOST=forge.example", "GLAB_GIT_PROTOCOL=https"},
 	})
 	ctx, _ := a2asrv.NewCallContext(t.Context(), a2asrv.NewServiceParams(map[string][]string{
-		adk.WorkingDirectoryHeader: {sessionDirectory}, adk.MirrorsDirectoryHeader: {mirrors},
+		apia2a.WorkingDirectoryHeader: {sessionDirectory}, apia2a.MirrorsDirectoryHeader: {mirrors},
 	}))
 	_, err := driver.Run(ctx, runtime.Turn{Prompt: "work"}, &recordingSink{})
 	require.NoError(t, err)

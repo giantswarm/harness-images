@@ -7,15 +7,17 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
 	"time"
 
 	apia2a "github.com/kagent-dev/kagent/go/api/a2a"
-	utils "github.com/kagent-dev/kagent/go/harness/runtime/procutil"
 	"github.com/kagent-dev/kagent/go/harness/runtime"
+	utils "github.com/kagent-dev/kagent/go/harness/runtime/procutil"
 	"github.com/kagent-dev/kagent/go/harness/workspace"
+	"golang.org/x/sys/unix"
 )
 
 // ProcessConfig contains the adapter's inputs for one omp process. Args are
@@ -34,10 +36,10 @@ type ProcessConfig struct {
 	// Prepare runs before every omp process. omp's shell can write the
 	// directory its configuration lives in, so the adapter rewrites the files
 	// it owns and one turn cannot change the next turn's tools or providers.
-	// It is given the hosts on which the turn's Actor receives its own JWT.
-	Prepare func(actorJWTHosts []string) error
+	Prepare func() error
 	// Elicitations are the URL elicitations the bridge holds one of omp's
-	// tool calls open for; the turn parks on each until the person answers.
+	// tool calls open for. The runtime has no input request to ask the person
+	// with, so the driver declines each and the call does not run.
 	Elicitations <-chan *Elicitation
 }
 
@@ -82,18 +84,17 @@ func (d *ProcessDriver) Validate(ctx context.Context) error {
 }
 
 // Run starts omp on the Actor's session, sends the prompt and streams the
-// turn until omp has answered it and its session has settled, or until a
-// tool call waits on the person: the turn then parks with omp running. The
-// turn's usage is the difference of omp's session totals around the prompt.
+// turn until omp has answered it and its session has settled. The turn's
+// usage is the difference of omp's session totals around the prompt.
 func (d *ProcessDriver) Run(ctx context.Context, turn runtime.Turn, sink runtime.EventSink) (runtime.Outcome, error) {
 	if strings.TrimSpace(turn.Prompt) == "" {
 		return runtime.Outcome{}, fmt.Errorf("omp prompt is required")
 	}
 	if turn.InputResponse != nil {
-		return runtime.Outcome{}, fmt.Errorf("a parked omp turn is answered through its pending turn, not a new run")
+		return runtime.Outcome{}, fmt.Errorf("an omp turn takes no input response")
 	}
 	if d.config.Prepare != nil {
-		if err := d.config.Prepare(workspace.ActorJWTHosts(ctx)); err != nil {
+		if err := d.config.Prepare(); err != nil {
 			return runtime.Outcome{}, err
 		}
 	}
@@ -105,12 +106,7 @@ func (d *ProcessDriver) Run(ctx context.Context, turn runtime.Turn, sink runtime
 	if err != nil {
 		return runtime.Outcome{}, err
 	}
-	parked := false
-	defer func() {
-		if !parked {
-			d.stop(session)
-		}
-	}()
+	defer d.stop(session)
 
 	ignore := func(f frame) error { return cancelDialog(session.client, f) }
 	stateData, err := session.client.call(ctx, "get_state", ignore)
@@ -138,32 +134,15 @@ func (d *ProcessDriver) Run(ctx context.Context, turn runtime.Turn, sink runtime
 		return runtime.Outcome{}, err
 	}
 	tracker := &promptTracker{promptID: promptID}
-	outcome, err := d.consumeTurn(ctx, session, tracker, before, sink)
-	parked = err == nil && outcome.Pending != nil
-	return outcome, err
-}
-
-// consumeTurn streams the prompt until it ends, then reads the turn's usage,
-// or returns the pending turn of the elicitation a tool call waits on. A
-// pending turn owns the session; otherwise the caller stops it.
-func (d *ProcessDriver) consumeTurn(ctx context.Context, session *processSession, tracker *promptTracker, before sessionStats, sink runtime.EventSink) (runtime.Outcome, error) {
-	elicitation, err := d.consume(ctx, session, tracker, sink)
-	if err != nil {
+	if err := d.consume(ctx, session, tracker, sink); err != nil {
 		return runtime.Outcome{}, err
 	}
-	if elicitation != nil {
-		return runtime.Outcome{Pending: &pendingTurn{
-			driver: d, session: session, tracker: tracker, before: before, elicitation: elicitation,
-		}}, nil
-	}
-	outcome := runtime.Outcome{Failure: tracker.failure()}
-	ignore := func(f frame) error { return cancelDialog(session.client, f) }
 	after, err := d.stats(ctx, session, ignore)
 	if err != nil {
 		return runtime.Outcome{}, err
 	}
-	outcome.Usage = turnUsage(before, after)
-	return outcome, nil
+	sink.ModelCall(turnUsage(before, after))
+	return runtime.Outcome{Failure: tracker.failure()}, nil
 }
 
 func (d *ProcessDriver) prepareWorkspace(ctx context.Context, sink runtime.EventSink, returning bool) (string, error) {
@@ -198,9 +177,7 @@ func (d *ProcessDriver) start(ctx context.Context, continuationID, directory str
 		args = append(args, "--resume", continuationID)
 	}
 	command := exec.Command(executable, args...)
-	// omp's git commits as the person of the turn.
-	dispatch := workspace.DispatchFrom(ctx)
-	command.Dir, command.Env = directory, workspace.AsThePerson(ctx, workspace.TrustMirrors(dispatch, d.config.Environment))
+	command.Dir, command.Env = directory, workspace.TrustMirrors(workspace.DispatchFrom(ctx), d.config.Environment)
 	utils.ConfigureProcessGroup(command)
 	stdin, err := command.StdinPipe()
 	if err != nil {
@@ -235,30 +212,29 @@ func (d *ProcessDriver) stats(ctx context.Context, session *processSession, igno
 	return stats, nil
 }
 
-// consume translates omp's frames until the prompt ends, or returns the
-// elicitation one of its tool calls waits on.
-func (d *ProcessDriver) consume(ctx context.Context, session *processSession, tracker *promptTracker, sink runtime.EventSink) (*Elicitation, error) {
+// consume translates omp's frames until the prompt ends.
+func (d *ProcessDriver) consume(ctx context.Context, session *processSession, tracker *promptTracker, sink runtime.EventSink) error {
 	for {
 		select {
 		case <-ctx.Done():
 			// abort ends the run; the session file keeps what omp recorded.
 			_, _ = session.client.send("abort", "")
-			return nil, ctx.Err()
+			return ctx.Err()
 		case elicitation := <-d.config.Elicitations:
-			return elicitation, nil
+			elicitation.Answer(ElicitationDecline)
 		case result, ok := <-session.client.frames:
 			if !ok {
-				return nil, d.exited(session)
+				return d.exited(session)
 			}
 			if result.err != nil {
-				return nil, result.err
+				return result.err
 			}
 			done, err := tracker.translate(result.frame, sink, session.client.write)
 			if err != nil {
-				return nil, err
+				return err
 			}
 			if done {
-				return nil, nil
+				return nil
 			}
 		}
 	}
@@ -289,7 +265,7 @@ func (d *ProcessDriver) stop(session *processSession) {
 	select {
 	case <-session.wait:
 	case <-time.After(d.config.InterruptGrace):
-		_ = utils.KillProcessGroup(session.command.Process)
+		_ = killProcessGroup(session.command.Process)
 		<-session.wait
 	}
 }
@@ -307,4 +283,10 @@ func (d *ProcessDriver) protocolError(err error, stderr *utils.BoundedBuffer) er
 		return err
 	}
 	return fmt.Errorf("%w: %s", err, message)
+}
+
+// killProcessGroup sends SIGKILL to the process group ConfigureProcessGroup
+// started process in.
+func killProcessGroup(process *os.Process) error {
+	return unix.Kill(-process.Pid, unix.SIGKILL)
 }

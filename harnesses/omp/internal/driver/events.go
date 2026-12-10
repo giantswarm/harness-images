@@ -5,6 +5,7 @@ import (
 	"fmt"
 
 	"github.com/kagent-dev/kagent/go/harness/runtime"
+	"github.com/kagent-dev/kagent/go/pkg/telemetry/conv"
 )
 
 // The frames of one prompt the adapter acts on. Everything else omp emits —
@@ -145,29 +146,28 @@ func (p *promptTracker) failure() *runtime.Failure {
 // sessionStats is the part of get_session_stats a turn's usage is computed
 // from: omp reports the session's running totals.
 type sessionStats struct {
-	AssistantMessages int `json:"assistantMessages"`
-	Tokens            struct {
-		Input      int `json:"input"`
-		Output     int `json:"output"`
-		CacheRead  int `json:"cacheRead"`
-		CacheWrite int `json:"cacheWrite"`
+	Tokens struct {
+		Input      int64 `json:"input"`
+		Output     int64 `json:"output"`
+		CacheRead  int64 `json:"cacheRead"`
+		CacheWrite int64 `json:"cacheWrite"`
 	} `json:"tokens"`
-	Cost float64 `json:"cost"`
 }
 
-// turnUsage is what the session consumed between two snapshots. omp counts
-// prompt tokens as Anthropic does, without the cached part; the runtime model
-// counts every prompt token as input and the cache reads among them.
-func turnUsage(before, after sessionStats) *runtime.Usage {
+// turnUsage is what the session consumed between two snapshots, as the
+// token counters of one usage-only model call: omp reports no usage per model
+// request. omp counts prompt tokens as Anthropic does, without the cached
+// part; the runtime model counts every prompt token as input and the cache
+// reads and writes among them.
+func turnUsage(before, after sessionStats) runtime.ModelCall {
 	cacheRead := after.Tokens.CacheRead - before.Tokens.CacheRead
-	// omp always reports a cost: its catalog's price, zero for an unpriced model.
-	cost := after.Cost - before.Cost
-	return &runtime.Usage{
-		TotalCostUSD: &cost,
-		NumTurns:     after.AssistantMessages - before.AssistantMessages,
-		InputTokens: after.Tokens.Input - before.Tokens.Input + cacheRead +
-			after.Tokens.CacheWrite - before.Tokens.CacheWrite,
-		CachedTokens: cacheRead,
-		OutputTokens: after.Tokens.Output - before.Tokens.Output,
+	cacheWrite := after.Tokens.CacheWrite - before.Tokens.CacheWrite
+	return runtime.ModelCall{
+		Provider:         conv.GenAIProviderNameAnthropic,
+		InputTokens:      after.Tokens.Input - before.Tokens.Input + cacheRead + cacheWrite,
+		CacheReadTokens:  cacheRead,
+		CacheWriteTokens: cacheWrite,
+		OutputTokens:     after.Tokens.Output - before.Tokens.Output,
+		UsageOnly:        true,
 	}
 }
