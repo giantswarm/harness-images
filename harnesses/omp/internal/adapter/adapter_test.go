@@ -14,7 +14,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/kagent-dev/kagent/go/api/agentplugin"
-	"github.com/kagent-dev/kagent/go/harness/omp/internal/config"
+	"github.com/giantswarm/harness-images/harnesses/omp/internal/config"
 )
 
 func TestModelsFileSendsTheKeyAsTheGatewayHeader(t *testing.T) {

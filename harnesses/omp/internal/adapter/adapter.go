@@ -14,9 +14,9 @@ import (
 	"time"
 
 	"github.com/kagent-dev/kagent/go/core/pkg/agentplugins"
-	"github.com/kagent-dev/kagent/go/harness/internal/utils"
-	"github.com/kagent-dev/kagent/go/harness/omp/internal/config"
-	"github.com/kagent-dev/kagent/go/harness/omp/internal/driver"
+	utils "github.com/kagent-dev/kagent/go/harness/runtime/procutil"
+	"github.com/giantswarm/harness-images/harnesses/omp/internal/config"
+	"github.com/giantswarm/harness-images/harnesses/omp/internal/driver"
 	"github.com/kagent-dev/kagent/go/pkg/toolpath"
 )
 

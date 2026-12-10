@@ -17,8 +17,8 @@ import (
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
 	apia2a "github.com/kagent-dev/kagent/go/api/a2a"
-	"github.com/kagent-dev/kagent/go/harness/omp/internal/config"
-	"github.com/kagent-dev/kagent/go/harness/omp/internal/driver"
+	"github.com/giantswarm/harness-images/harnesses/omp/internal/config"
+	"github.com/giantswarm/harness-images/harnesses/omp/internal/driver"
 	"github.com/kagent-dev/kagent/go/harness/runtime"
 	"github.com/kagent-dev/kagent/go/harness/workspace"
 	"github.com/kagent-dev/kagent/go/pkg/logging"
