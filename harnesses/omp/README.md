@@ -3,17 +3,18 @@
 The omp Harness runs [oh-my-pi](https://github.com/can1357/oh-my-pi) (omp)
 `18.11.0` as a bring-your-own Harness. Kagent has no omp runtime, so a `Harness`
 names the `omp-harness` image by digest with `workload.command` set, and the
-controller compiles the Agent into the ADK-shaped `KAGENT_CONFIG_JSON` it gives
-every BYO Harness. The image serves Kagent's private A2A contract, `/readyz` and
-the TaskStore at `KAGENT_API_URL` on port 80 through the shared runtime
-packages, and runs each turn as one `omp --mode rpc` process on the Actor's omp
-session under `/data/omp`.
+controller compiles the Agent into the ADK configuration (`kagent.config.v1.ADKConfig`)
+it gives every BYO Harness in the bootstrap bundle that `KAGENT_BOOTSTRAP_JSON`
+identifies. The image serves Kagent's private A2A contract, `/readyz` and the
+TaskStore at the configuration's control plane URL on port 80 through the
+shared runtime packages, and runs each turn as one `omp --mode rpc` process on
+the Actor's omp session under `/data/omp`.
 
 ## Code structure
 
 | Path | Look here for |
 | --- | --- |
-| [`cmd/main.go`](cmd/main.go) | Startup, environment inputs, omp version check, continuation store and private A2A |
+| [`cmd/main.go`](cmd/main.go) | Startup, the bootstrap bundle, logging and telemetry, omp version check, continuation store and private A2A |
 | [`internal/config`](internal/config) | Reading the ADK configuration and refusing what the adapter does not implement |
 | [`internal/adapter`](internal/adapter) | omp's files under `/data/omp`, the isolation flags and the MCP tool bridge |
 | [`internal/driver`](internal/driver) | The omp process per turn, the RPC framing, event translation, resume and usage |
@@ -31,25 +32,20 @@ session under `/data/omp`.
   bridge, the harness's MCP client towards the server: it holds the server's
   headers and timeout, serves omp the server's tools (only the selected ones
   when the binding selects tools, as omp has no MCP allowlist), resources,
-  resource templates and prompts, and follows their list changes. A server on
-  a host the turn names in `x-kagent-actor-jwt-hosts`, where the egress gateway
-  hands the Session's Actor its own JWT, is sent the placeholder
-  `Authorization: Bearer kagent-credential-injected` that the gateway
-  replaces, unless the server sets its own `Authorization`.
-- MCP URL mode elicitations, such as an MCP gateway's sign-in link. The bridge
-  declares `elicitation.url`; a URL elicitation during a tool call (an
-  `input_required` result on MCP 2026-07-28, `-32042` on 2025-11-25) parks the
-  turn as `input-required` with a `url_elicitation_request` while the bridge
-  holds omp's call open, and `url_elicitation_response` releases it: `accept`
-  runs the call, `decline` and `cancel` end it without running. The binding's
-  timeout does not run while the person decides, and omp's own MCP timeout is
-  off. A form, a link that is not https, and an elicitation outside a tool call
-  are declined. omp never sees the link.
+  resource templates and prompts, and follows their list changes. A server
+  that takes the Actor's JWT carries the compiled placeholder
+  `Authorization: Bearer kagent-credential-injected` among its headers, which
+  the gateway replaces.
+- MCP URL mode elicitations, such as an MCP gateway's sign-in link, are
+  declined: the bridge declares `elicitation.url`, and a URL elicitation
+  during a tool call (an `input_required` result on MCP 2026-07-28, `-32042`
+  on 2025-11-25) ends the call without running it, as the runtime has no input
+  request to ask the person with. A form and an elicitation outside a tool
+  call are declined too. omp never sees the link.
 - Standalone skills and the skills an Agent selects from Agent Plugins
   (`plugin.json` at the package root), written to omp's user skills directory
-  by the shared materialiser; a plugin's unselected skills are not loaded. A
-  start whose source cannot be fetched uses the copy an earlier start kept of
-  that exact source under `/data`, and fails without one.
+  by the shared materialiser; a plugin's unselected skills are not loaded.
+  Every start fetches its sources again and fails when one cannot be fetched.
 - The Streamable HTTP servers of a selected plugin's `mcp.json`, whatever its
   skill selection, fronted by the MCP bridge like the Agent's own with the
   headers the package declares and every tool they serve. A Shared agent's
@@ -66,14 +62,16 @@ session under `/data/omp`.
   the agent's `autoloadSkills`; the same skill name from two sources is
   refused. The child runs in the root's process, so the root sees its skills
   and it is given every MCP tool of the root.
-- Streaming text, tool calls and results; one turn's usage (the difference of
-  omp's session totals around the prompt, every prompt token counted as input
-  and cache reads among them) on its final task status.
+- Streaming text, tool calls and results; one turn's token usage (the
+  difference of omp's session totals around the prompt, every prompt token
+  counted as input and cache reads and writes among them) as one usage-only
+  model call in the runtime's token metrics.
 - Resume: a turn after a suspend starts omp with `--resume <session>` on the
   session directory under `/data`.
 
 Refused with the reason: other model providers, API-key passthrough, custom
-TLS, SSE and stdio MCP servers (the Agent's or a plugin's), tool approval, remote agents, a Shared child's
+TLS, SSE and stdio MCP servers (the Agent's or a plugin's), tool approval, MCP token
+passthrough, remote agents, a Shared child's
 MCP tools (omp gives a subagent proxies of every MCP tool of its parent, and an
 agent file's `tools` selects built-in tools only), nested Shared children, a
 binding name omp reserves (`main`, `sub` and its bundled agents such as
@@ -123,7 +121,7 @@ version the harness accepts. Renovate moves both with every omp release;
 
 ## Tests
 
-`go test ./harness/omp/...` runs the unit tests. The integration tests run the
+`go test ./...` in this directory runs the unit tests. The integration tests run the
 pinned omp against a fake Anthropic endpoint, an MCP server and a workspace
 carrying hostile omp, Claude and Codex configuration, and against a server
 that asks for a sign-in (the turn parked, accepted after omp's default MCP
@@ -131,5 +129,5 @@ timeout, declined, cancelled). The release binary is linked against musl;
 on a glibc host run the test binary in an Alpine container with `libstdc++`:
 
 ```sh
-KAGENT_OMP_BINARY=/path/to/omp-linux-x64 go test ./harness/omp/...
+KAGENT_OMP_BINARY=/path/to/omp-linux-x64 go test ./...
 ```
