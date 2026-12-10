@@ -13,7 +13,6 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	apia2a "github.com/kagent-dev/kagent/go/api/a2a"
 	"github.com/giantswarm/harness-images/harnesses/omp/internal/config"
 	"github.com/giantswarm/harness-images/harnesses/omp/internal/driver"
 )
@@ -36,7 +35,7 @@ func upstream(t *testing.T, server *mcp.Server, stateless bool) string {
 func bridgeTo(t *testing.T, server config.MCPServer) (*mcp.ClientSession, <-chan *driver.Elicitation) {
 	t.Helper()
 	elicitations := make(chan *driver.Elicitation)
-	urls, err := startBridges(t.Context(), []config.MCPServer{server}, &turnActorJWTHosts{}, elicitations)
+	urls, err := startBridges(t.Context(), []config.MCPServer{server}, elicitations)
 	require.NoError(t, err)
 	omp := mcp.NewClient(&mcp.Implementation{Name: "omp"}, nil)
 	session, err := omp.Connect(t.Context(), &mcp.StreamableClientTransport{Endpoint: urls[server.Name]}, nil)
@@ -134,7 +133,7 @@ func signInServer(answers chan<- string) *mcp.Server {
 	server.AddTool(&mcp.Tool{Name: "list_repos", InputSchema: map[string]any{"type": "object"}}, func(_ context.Context, request *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
 		if response, ok := request.Params.InputResponses["sign_in"].(*mcp.ElicitResult); ok {
 			answers <- response.Action
-			if response.Action != apia2a.URLElicitationAccept {
+			if response.Action != driver.ElicitationAccept {
 				return &mcp.CallToolResult{IsError: true, Content: []mcp.Content{&mcp.TextContent{Text: "not run"}}}, nil
 			}
 			return answer("repos"), nil
@@ -149,7 +148,7 @@ func signInServer(answers chan<- string) *mcp.Server {
 
 func TestBridgeParksTheTurnOnASignInAndRunsTheCallOnAccept(t *testing.T) {
 	answers := make(chan string, 1)
-	session, elicitations := bridgeTo(t, config.MCPServer{Name: "muster", URL: upstream(t, signInServer(answers), true), TimeoutSeconds: 0.5})
+	session, elicitations := bridgeTo(t, config.MCPServer{Name: "muster", URL: upstream(t, signInServer(answers), true), Timeout: 500 * time.Millisecond})
 
 	called := make(chan *mcp.CallToolResult, 1)
 	go func() {
@@ -171,8 +170,8 @@ func TestBridgeParksTheTurnOnASignInAndRunsTheCallOnAccept(t *testing.T) {
 
 	// The person takes longer than the binding's timeout to sign in.
 	time.Sleep(time.Second)
-	elicitation.Answer(apia2a.URLElicitationAccept)
-	assert.Equal(t, apia2a.URLElicitationAccept, <-answers)
+	elicitation.Answer(driver.ElicitationAccept)
+	assert.Equal(t, driver.ElicitationAccept, <-answers)
 	result := <-called
 	assert.False(t, result.IsError)
 	assert.Equal(t, "repos", text(t, result), "the call ran once the person accepted, past a timeout that stopped while they decided")
@@ -187,8 +186,8 @@ func TestBridgeTellsTheServerTheCallWasDeclined(t *testing.T) {
 		assert.NoError(t, err)
 		called <- result
 	}()
-	(<-elicitations).Answer(apia2a.URLElicitationDecline)
-	assert.Equal(t, apia2a.URLElicitationDecline, <-answers)
+	(<-elicitations).Answer(driver.ElicitationDecline)
+	assert.Equal(t, driver.ElicitationDecline, <-answers)
 	assert.True(t, (<-called).IsError)
 }
 
@@ -212,7 +211,7 @@ func TestBridgeAsksOnAURLElicitationRequiredError(t *testing.T) {
 	elicitation := <-elicitations
 	assert.Equal(t, "e1", elicitation.Request().ElicitationID)
 	signedIn.Store(true)
-	elicitation.Answer(apia2a.URLElicitationAccept)
+	elicitation.Answer(driver.ElicitationAccept)
 	assert.Equal(t, "repos", text(t, <-called), "the call ran again after the person accepted")
 
 	signedIn.Store(false)
@@ -221,7 +220,7 @@ func TestBridgeAsksOnAURLElicitationRequiredError(t *testing.T) {
 		assert.NoError(t, err)
 		called <- result
 	}()
-	(<-elicitations).Answer(apia2a.URLElicitationDecline)
+	(<-elicitations).Answer(driver.ElicitationDecline)
 	declined := <-called
 	assert.True(t, declined.IsError)
 	assert.Contains(t, text(t, declined), "The tool did not run")
@@ -245,8 +244,8 @@ func TestBridgeDeclinesWhatIsNoSignInLink(t *testing.T) {
 			session, elicitations := bridgeTo(t, config.MCPServer{Name: "muster", URL: upstream(t, server, true)})
 			result, err := session.CallTool(t.Context(), &mcp.CallToolParams{Name: "ask"})
 			require.NoError(t, err)
-			assert.Equal(t, apia2a.URLElicitationDecline, <-answers)
-			assert.Equal(t, apia2a.URLElicitationDecline, text(t, result))
+			assert.Equal(t, driver.ElicitationDecline, <-answers)
+			assert.Equal(t, driver.ElicitationDecline, text(t, result))
 			select {
 			case <-elicitations:
 				t.Fatal("the turn was parked on it")

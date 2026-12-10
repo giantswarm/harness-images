@@ -13,11 +13,13 @@ import (
 	"strings"
 	"time"
 
+	"github.com/kagent-dev/kagent/go/api/bootstrap"
 	"github.com/kagent-dev/kagent/go/core/pkg/agentplugins"
 	utils "github.com/kagent-dev/kagent/go/harness/runtime/procutil"
+	"github.com/kagent-dev/kagent/go/pkg/toolpath"
+
 	"github.com/giantswarm/harness-images/harnesses/omp/internal/config"
 	"github.com/giantswarm/harness-images/harnesses/omp/internal/driver"
-	"github.com/kagent-dev/kagent/go/pkg/toolpath"
 )
 
 const (
@@ -33,9 +35,10 @@ const (
 	maxStderrBytes = 64 << 10
 	interruptGrace = 10 * time.Second
 
-	// configEnv is the compiled configuration, which names every server and
-	// header; omp is given what it needs as files instead.
-	configEnv = "KAGENT_CONFIG_JSON"
+	// bootstrapEnv locates the bundle holding the compiled configuration,
+	// which names every server and header; omp is given what it needs as
+	// files instead.
+	bootstrapEnv = bootstrap.Environment
 )
 
 // disabledSources are omp's discovery sources besides its own native one,
@@ -49,24 +52,21 @@ var disabledSources = []string{
 	"ollama", "llama.cpp", "lm-studio",
 }
 
-// Input contains the compiled configuration and the Actor-owned locations.
+// Input contains the parsed configuration and the Actor-owned locations.
 type Input struct {
-	ConfigJSON []byte
+	Config     config.Config
 	Executable string
 	Workspace  string
 	DurableDir string
-	// Environment is the process environment omp inherits; LookupEnv reads
-	// the same variables while the configuration is parsed.
+	// Environment is the process environment omp inherits, the one the
+	// configuration's header variables were resolved from.
 	Environment []string
 }
 
-// New validates the configuration, writes omp's files and returns the driver.
+// New writes omp's files for the configuration and returns the driver.
 func New(ctx context.Context, input Input) (*driver.ProcessDriver, error) {
-	lookupEnv := func(name string) (string, bool) { return lookup(input.Environment, name) }
-	cfg, err := config.Parse(input.ConfigJSON, lookupEnv)
-	if err != nil {
-		return nil, err
-	}
+	cfg := input.Config
+	cfg.MCPServers = slices.Clone(cfg.MCPServers)
 	if !filepath.IsAbs(input.Workspace) || !filepath.IsAbs(input.DurableDir) {
 		return nil, fmt.Errorf("workspace and durable directories must be absolute paths")
 	}
@@ -85,15 +85,13 @@ func New(ctx context.Context, input Input) (*driver.ProcessDriver, error) {
 			return nil, err
 		}
 	}
-	actorJWT := &turnActorJWTHosts{}
 	elicitations := make(chan *driver.Elicitation)
-	bridged, err := startBridges(ctx, cfg.MCPServers, actorJWT, elicitations)
+	bridged, err := startBridges(ctx, cfg.MCPServers, elicitations)
 	if err != nil {
 		return nil, err
 	}
-	_, hasKey := lookupEnv(apiKeyEnv)
-	prepare := func(actorJWTHosts []string) error {
-		actorJWT.set(actorJWTHosts)
+	_, hasKey := config.LookupEnvironment(input.Environment)(apiKeyEnv)
+	prepare := func() error {
 		files := ompFiles{
 			paths.overlay: settingsOverlay(),
 			paths.models:  modelsFile(cfg.Model, cfg.ModelIDs(), hasKey),
@@ -104,7 +102,7 @@ func New(ctx context.Context, input Input) (*driver.ProcessDriver, error) {
 		}
 		return writeSharedAgents(paths, cfg.SharedAgents)
 	}
-	if err := prepare(nil); err != nil {
+	if err := prepare(); err != nil {
 		return nil, err
 	}
 	return driver.NewProcessDriver(driver.ProcessConfig{
@@ -143,11 +141,9 @@ func (files ompFiles) write(paths paths, instruction string) error {
 // PI_CODING_AGENT_DIR says, so they live under the home.
 type paths struct {
 	home, agent, skills, agents, sessions, overlay, models, mcp, instruction string
-	// packages holds this start's fetched sources; pluginSources the copy of
-	// each source, keyed by the exact source, that a start falls back to when
-	// its source cannot be fetched; pluginData the plugins' mutable data root,
-	// which LoadMCP requires.
-	packages, pluginSources, pluginData string
+	// packages holds this start's fetched sources; pluginData the plugins'
+	// mutable data root, which LoadMCP requires.
+	packages, pluginData string
 }
 
 func newPaths(durableDir string) paths {
@@ -160,8 +156,7 @@ func newPaths(durableDir string) paths {
 		sessions: filepath.Join(root, "sessions"), overlay: filepath.Join(agent, "kagent.yml"),
 		models: filepath.Join(agent, "models.yml"), mcp: filepath.Join(agent, "mcp.json"),
 		instruction: filepath.Join(agent, "instruction.md"),
-		packages:    filepath.Join(root, "packages"), pluginSources: filepath.Join(root, "plugin-sources"),
-		pluginData: filepath.Join(root, "plugin-data"),
+		packages:    filepath.Join(root, "packages"), pluginData: filepath.Join(root, "plugin-data"),
 	}
 }
 
@@ -294,8 +289,8 @@ type mcpServer struct {
 
 // mcpFile lists the Agent's servers in omp's agent-directory mcp.json, the
 // only MCP configuration the overlay leaves enabled, each at its bridge,
-// which holds its headers and its timeout. omp's own timeout is off: a call
-// the bridge holds open while the person decides on a sign-in outlasts any.
+// which holds its headers and its timeout. omp's own timeout is off: the
+// bridge bounds each call with the binding's timeout.
 func mcpFile(bridged map[string]string) mcpFileContents {
 	result := mcpFileContents{MCPServers: make(map[string]mcpServer, len(bridged))}
 	for name, url := range bridged {
@@ -307,12 +302,16 @@ func mcpFile(bridged map[string]string) mcpFileContents {
 // materializeSkills writes the Agent's standalone skills and the skills it
 // selects from Agent Plugins to omp's user skills directory, removing those a
 // previous revision wrote, and returns the materialization, nil without
-// selections. A Claude-format plugin is refused: omp would load it only
-// through its claude-plugins provider, which also reads a workspace's plugin
-// registry and runs no hooks.json hook.
+// selections. Every start fetches its sources afresh: the materialiser reuses
+// a package directory by position whatever its source. A Claude-format plugin
+// is refused: omp would load it only through its claude-plugins provider,
+// which also reads a workspace's plugin registry and runs no hooks.json hook.
 func materializeSkills(ctx context.Context, cfg config.Config, paths paths) (*agentplugins.Materialization, error) {
 	if err := os.RemoveAll(paths.skills); err != nil {
 		return nil, fmt.Errorf("reset omp skills: %w", err)
+	}
+	if err := os.RemoveAll(paths.packages); err != nil {
+		return nil, fmt.Errorf("reset omp plugin packages: %w", err)
 	}
 	if err := utils.EnsurePrivateDir(paths.skills); err != nil {
 		return nil, fmt.Errorf("prepare omp skills: %w", err)
@@ -321,7 +320,7 @@ func materializeSkills(ctx context.Context, cfg config.Config, paths paths) (*ag
 		return nil, nil
 	}
 	materialized, err := agentplugins.Materialize(ctx, *cfg.Skills, agentplugins.Paths{
-		Packages: paths.packages, Skills: paths.skills, Durable: paths.pluginSources,
+		Packages: paths.packages, Skills: paths.skills,
 	})
 	if err != nil {
 		return nil, fmt.Errorf("materialize omp skills: %w", err)
@@ -408,12 +407,12 @@ func heldByBridges(servers []config.MCPServer, bridged map[string]string) []stri
 
 // nativeEnvironment points omp's home and agent directory into the durable
 // directory (omp writes logs, native modules and run state under its home)
-// and leaves out the configuration document and the variables withheld.
+// and leaves out the bootstrap descriptor and the variables withheld.
 // PI_CONFIG_DIR and PI_PROFILE would move the agent directory under the home
 // away from the one the adapter writes.
 func nativeEnvironment(environment []string, paths paths, withheld []string) []string {
 	environment = toolpath.Extend(environment)
-	for _, name := range append([]string{configEnv, "PI_CONFIG_DIR", "PI_PROFILE"}, withheld...) {
+	for _, name := range append([]string{bootstrapEnv, "PI_CONFIG_DIR", "PI_PROFILE"}, withheld...) {
 		environment = unsetEnvironment(environment, name)
 	}
 	environment = setEnvironment(environment, "HOME", paths.home)
@@ -427,14 +426,4 @@ func setEnvironment(environment []string, name, value string) []string {
 func unsetEnvironment(environment []string, name string) []string {
 	prefix := name + "="
 	return slices.DeleteFunc(slices.Clone(environment), func(item string) bool { return strings.HasPrefix(item, prefix) })
-}
-
-func lookup(environment []string, name string) (string, bool) {
-	prefix := name + "="
-	for _, item := range slices.Backward(environment) {
-		if value, ok := strings.CutPrefix(item, prefix); ok {
-			return value, true
-		}
-	}
-	return "", false
 }

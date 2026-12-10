@@ -14,6 +14,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/kagent-dev/kagent/go/api/agentplugin"
+
 	"github.com/giantswarm/harness-images/harnesses/omp/internal/config"
 )
 
@@ -52,7 +53,7 @@ func TestNativeEnvironmentWithholdsTheBridgesVariables(t *testing.T) {
 	assert.Equal(t, []string{"KAGENT_CREDENTIAL_A"}, withheld)
 
 	environment := []string{
-		"PATH=/bin", "HOME=/root", configEnv + "={}", "KAGENT_CREDENTIAL_A=p", "KAGENT_CREDENTIAL_B=q", apiKeyEnv + "=k",
+		"PATH=/bin", "HOME=/root", bootstrapEnv + "={}", "KAGENT_CREDENTIAL_A=p", "KAGENT_CREDENTIAL_B=q", apiKeyEnv + "=k",
 		"PI_CONFIG_DIR=.other", "PI_PROFILE=work",
 	}
 	p := newPaths("/data")
@@ -160,16 +161,15 @@ func TestWriteSharedAgentsReplacesTheAgentDirectory(t *testing.T) {
 	assert.Empty(t, entries)
 }
 
-func TestBridgeTransportSendsThePlaceholderDuringAnActorJWTTurn(t *testing.T) {
+func TestBridgeTransportSendsTheBindingsHeaders(t *testing.T) {
 	var got []string
 	server := httptest.NewServer(http.HandlerFunc(func(response http.ResponseWriter, request *http.Request) {
 		got = append(got, request.Header.Get("Authorization"))
 	}))
 	t.Cleanup(server.Close)
-	actorJWT := &turnActorJWTHosts{}
 	send := func(headers map[string]string) {
 		t.Helper()
-		transport := headerTransport{url: server.URL, headers: headers, actorJWT: actorJWT, base: http.DefaultTransport}
+		transport := headerTransport{headers: headers, base: http.DefaultTransport}
 		request, err := http.NewRequestWithContext(t.Context(), http.MethodPost, server.URL, nil)
 		require.NoError(t, err)
 		response, err := transport.RoundTrip(request)
@@ -178,12 +178,8 @@ func TestBridgeTransportSendsThePlaceholderDuringAnActorJWTTurn(t *testing.T) {
 	}
 
 	send(nil)
-	actorJWT.set([]string{"127.0.0.1"})
-	send(nil)
-	send(map[string]string{"Authorization": "Bearer own"})
-	actorJWT.set(nil)
-	send(nil)
-	assert.Equal(t, []string{"", "Bearer kagent-credential-injected", "Bearer own", ""}, got)
+	send(map[string]string{"Authorization": "Bearer kagent-credential-injected"})
+	assert.Equal(t, []string{"", "Bearer kagent-credential-injected"}, got)
 }
 
 func TestMaterializeSkillsWritesOnlyThePluginsSelectedSkills(t *testing.T) {
@@ -284,21 +280,14 @@ func TestMaterializeSkillsFollowsAMovedPin(t *testing.T) {
 	assert.Equal(t, docsSkill("second"), string(content), "a start on a new pin runs the new commit, not the previous start's package")
 }
 
-func TestMaterializeSkillsFallsBackToTheDurableCopyOfTheSameSource(t *testing.T) {
+func TestMaterializeSkillsFetchesTheSourceOnEveryStart(t *testing.T) {
 	repository, first := pluginRepository(t, docsPlugin("first"))
 	p := newPaths(t.TempDir())
 	materializeDocs(t, repository, first, p)
-	second := commitFile(t, repository, "skills/docs/SKILL.md", docsSkill("second"))
 	require.NoError(t, os.Rename(repository, repository+".unreachable"))
 
 	_, err := materializeSkills(t.Context(), selectingDocs(repository, first), p)
-	require.NoError(t, err, "a restart of the same pin uses its durable copy")
-	content, err := os.ReadFile(filepath.Join(p.skills, "docs", "SKILL.md"))
-	require.NoError(t, err)
-	assert.Equal(t, docsSkill("first"), string(content))
-
-	_, err = materializeSkills(t.Context(), selectingDocs(repository, second), p)
-	assert.Error(t, err, "no copy of the new pin exists to stand in for it")
+	assert.Error(t, err, "a start whose source cannot be fetched fails, even on the previous start's pin")
 }
 
 func docsSkill(description string) string {

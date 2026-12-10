@@ -19,6 +19,8 @@ import (
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	"github.com/giantswarm/harness-images/harnesses/omp/internal/config"
 )
 
 // ompBinaryEnv names the pinned omp binary the integration test runs; the
@@ -62,7 +64,7 @@ func TestOmpTurnsAgainstFakeModel(t *testing.T) {
 
 	agentConfig := map[string]any{
 		"model": map[string]any{
-			"type": "anthropic", "model": "claude-sonnet-4-5", "base_url": model.server.URL,
+			"model": "claude-sonnet-4-5", "anthropic": map[string]any{"base_url": model.server.URL},
 			"headers": map[string]string{"X-Team": "platform"},
 		},
 		"description": "test", "instruction": "Answer tersely.",
@@ -75,14 +77,12 @@ func TestOmpTurnsAgainstFakeModel(t *testing.T) {
 			"skills": []string{"selected"},
 		}}},
 	}
-	raw, err := json.Marshal(agentConfig)
-	require.NoError(t, err)
 	environment := []string{
 		"PATH=" + os.Getenv("PATH"),
 		apiKeyEnv + "=" + placeholder, "KAGENT_CREDENTIAL_TEST=" + placeholder,
 	}
 	runner, err := New(t.Context(), Input{
-		ConfigJSON: raw, Executable: binary, Workspace: workspace, DurableDir: durable, Environment: environment,
+		Config: compiled(t, agentConfig, environment), Executable: binary, Workspace: workspace, DurableDir: durable, Environment: environment,
 	})
 	require.NoError(t, err)
 	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Minute)
@@ -95,13 +95,11 @@ func TestOmpTurnsAgainstFakeModel(t *testing.T) {
 	require.Nil(t, outcome.Failure)
 	require.NotEmpty(t, first.sessionID)
 	assert.Contains(t, first.text.String(), "seen 1 user messages")
-	require.NotNil(t, outcome.Usage)
-	assert.Equal(t, 1, outcome.Usage.NumTurns)
-	assert.Equal(t, 120, outcome.Usage.InputTokens, "input plus cache reads")
-	assert.Equal(t, 20, outcome.Usage.CachedTokens)
-	assert.Equal(t, 7, outcome.Usage.OutputTokens)
-	require.NotNil(t, outcome.Usage.TotalCostUSD)
-	assert.Greater(t, *outcome.Usage.TotalCostUSD, 0.0, "the catalog prices claude-sonnet-4-5")
+	require.Len(t, first.models, 1)
+	assert.True(t, first.models[0].UsageOnly)
+	assert.Equal(t, int64(120), first.models[0].InputTokens, "input plus cache reads")
+	assert.Equal(t, int64(20), first.models[0].CacheReadTokens)
+	assert.Equal(t, int64(7), first.models[0].OutputTokens)
 
 	second := &recordingSink{}
 	outcome, err = runner.Run(ctx, runtime.Turn{Prompt: "and again", ContinuationID: first.sessionID}, second)
@@ -109,8 +107,8 @@ func TestOmpTurnsAgainstFakeModel(t *testing.T) {
 	require.Nil(t, outcome.Failure)
 	assert.Equal(t, first.sessionID, second.sessionID)
 	assert.Contains(t, second.text.String(), "seen 2 user messages", "the resumed session carries the first turn")
-	require.NotNil(t, outcome.Usage)
-	assert.Equal(t, 1, outcome.Usage.NumTurns, "usage is the second turn's alone")
+	require.Len(t, second.models, 1)
+	assert.Equal(t, int64(7), second.models[0].OutputTokens, "usage is the second turn's alone")
 
 	// omp's own side requests, such as the one that compresses a skill's
 	// description into a routing hint, carry no tools and no system prompt.
@@ -166,21 +164,19 @@ func TestOmpRunsASharedAgent(t *testing.T) {
 	})
 	durable := filepath.Join(t.TempDir(), "data")
 	agentConfig := map[string]any{
-		"model":       map[string]any{"type": "anthropic", "model": "claude-sonnet-4-5", "base_url": model.server.URL},
+		"model":       map[string]any{"model": "claude-sonnet-4-5", "anthropic": map[string]any{"base_url": model.server.URL}},
 		"description": "test", "instruction": "Answer tersely.",
 		"sub_agents": []map[string]any{{
 			"name": "diff-reviewer", "description": "Reviews a change for correctness.", "instruction": childInstruction,
-			"model": map[string]any{"type": "anthropic", "model": childModel, "base_url": model.server.URL},
+			"model": map[string]any{"model": childModel, "anthropic": map[string]any{"base_url": model.server.URL}},
 			"agent_plugins": map[string]any{"plugins": []map[string]any{{
 				"source": map[string]any{"git": map[string]any{"url": "file://" + pluginRepo, "commit": pluginCommit}},
 				"skills": []string{"review"},
 			}}},
 		}},
 	}
-	raw, err := json.Marshal(agentConfig)
-	require.NoError(t, err)
 	runner, err := New(t.Context(), Input{
-		ConfigJSON: raw, Executable: binary, Workspace: filepath.Join(durable, "workspace"), DurableDir: durable,
+		Config: compiled(t, agentConfig, nil), Executable: binary, Workspace: filepath.Join(durable, "workspace"), DurableDir: durable,
 		Environment: []string{"PATH=" + os.Getenv("PATH"), apiKeyEnv + "=" + placeholder},
 	})
 	require.NoError(t, err)
@@ -227,17 +223,16 @@ func TestOmpServesAPluginsMCPServer(t *testing.T) {
 			`","headers":{"Authorization":"Bearer plugin-literal"}}}}`,
 	})
 	durable := filepath.Join(t.TempDir(), "data")
-	raw, err := json.Marshal(map[string]any{
-		"model":       map[string]any{"type": "anthropic", "model": "claude-sonnet-4-5", "base_url": model.server.URL},
+	agentConfig := map[string]any{
+		"model":       map[string]any{"model": "claude-sonnet-4-5", "anthropic": map[string]any{"base_url": model.server.URL}},
 		"description": "test", "instruction": "Answer tersely.",
 		"agent_plugins": map[string]any{"plugins": []map[string]any{{
 			"source": map[string]any{"git": map[string]any{"url": "file://" + pluginRepo, "commit": pluginCommit}},
 			"skills": []string{},
 		}}},
-	})
-	require.NoError(t, err)
+	}
 	runner, err := New(t.Context(), Input{
-		ConfigJSON: raw, Executable: binary, Workspace: filepath.Join(durable, "workspace"), DurableDir: durable,
+		Config: compiled(t, agentConfig, nil), Executable: binary, Workspace: filepath.Join(durable, "workspace"), DurableDir: durable,
 		Environment: []string{"PATH=" + os.Getenv("PATH"), apiKeyEnv + "=" + placeholder},
 	})
 	require.NoError(t, err)
@@ -277,17 +272,16 @@ func TestOmpEmptiedPluginSelection(t *testing.T) {
 	})
 	durable := filepath.Join(t.TempDir(), "data")
 	run := func(skills []string) []modelRequest {
-		raw, err := json.Marshal(map[string]any{
-			"model":       map[string]any{"type": "anthropic", "model": "claude-sonnet-4-5", "base_url": model.server.URL},
+		agentConfig := map[string]any{
+			"model":       map[string]any{"model": "claude-sonnet-4-5", "anthropic": map[string]any{"base_url": model.server.URL}},
 			"description": "test", "instruction": "Answer tersely.",
 			"agent_plugins": map[string]any{"plugins": []map[string]any{{
 				"source": map[string]any{"git": map[string]any{"url": "file://" + pluginRepo, "commit": pluginCommit}},
 				"skills": skills,
 			}}},
-		})
-		require.NoError(t, err)
+		}
 		runner, err := New(t.Context(), Input{
-			ConfigJSON: raw, Executable: binary, Workspace: filepath.Join(durable, "workspace"), DurableDir: durable,
+			Config: compiled(t, agentConfig, nil), Executable: binary, Workspace: filepath.Join(durable, "workspace"), DurableDir: durable,
 			Environment: []string{"PATH=" + os.Getenv("PATH"), apiKeyEnv + "=" + placeholder},
 		})
 		require.NoError(t, err)
@@ -352,7 +346,10 @@ func writeHostileWorkspace(t *testing.T, workspace, hostileURL, marker string) {
 type recordingSink struct {
 	sessionID string
 	text      strings.Builder
+	models    []runtime.ModelCall
 }
+
+func (s *recordingSink) ModelCall(call runtime.ModelCall) { s.models = append(s.models, call) }
 
 func (s *recordingSink) SessionStarted(started runtime.SessionStarted) error {
 	s.sessionID = started.ContinuationID
@@ -367,6 +364,17 @@ func (s *recordingSink) ToolCall(runtime.ToolCall) error     { return nil }
 func (s *recordingSink) ToolResult(runtime.ToolResult) error { return nil }
 
 var _ runtime.EventSink = (*recordingSink)(nil)
+
+// compiled parses agent as the agent of a compiled configuration, resolving
+// its header variables from environment.
+func compiled(t *testing.T, agent map[string]any, environment []string) config.Config {
+	t.Helper()
+	raw, err := json.Marshal(map[string]any{"agent": agent})
+	require.NoError(t, err)
+	cfg, err := config.Parse(raw, config.LookupEnvironment(environment))
+	require.NoError(t, err)
+	return cfg
+}
 
 type hits struct {
 	mu    sync.Mutex
@@ -545,12 +553,11 @@ func newMCPServer(t *testing.T) (string, func() string) {
 	}
 }
 
-// TestOmpParksOnAnMCPSignIn runs the pinned omp on a server that asks for a
-// sign-in on MCP 2026-07-28: the turn parks with omp running, the person's
-// accept, given after omp's default MCP timeout, runs the call in the same
-// turn; a decline ends the turn without it; a cancel stops omp and the next
-// turn runs.
-func TestOmpParksOnAnMCPSignIn(t *testing.T) {
+// TestOmpDeclinesAnMCPSignIn runs the pinned omp on a server that asks for a
+// sign-in on MCP 2026-07-28: the runtime has no input request to ask the
+// person with, so the sign-in is declined, the call does not run and the
+// turn completes.
+func TestOmpDeclinesAnMCPSignIn(t *testing.T) {
 	binary := os.Getenv(ompBinaryEnv)
 	if binary == "" {
 		t.Skipf("%s is not set", ompBinaryEnv)
@@ -575,14 +582,13 @@ func TestOmpParksOnAnMCPSignIn(t *testing.T) {
 	})
 	answers := make(chan string, 4)
 	durable := filepath.Join(t.TempDir(), "data")
-	raw, err := json.Marshal(map[string]any{
-		"model":       map[string]any{"type": "anthropic", "model": "claude-sonnet-4-5", "base_url": model.server.URL},
+	agentConfig := map[string]any{
+		"model":       map[string]any{"model": "claude-sonnet-4-5", "anthropic": map[string]any{"base_url": model.server.URL}},
 		"description": "test", "instruction": "Answer tersely.",
-		"http_tools": []map[string]any{{"params": map[string]any{"url": upstream(t, signInServer(answers), true) + "/mcp", "timeout": 5}}},
-	})
-	require.NoError(t, err)
+		"http_tools": []map[string]any{{"params": map[string]any{"url": upstream(t, signInServer(answers), true) + "/mcp", "timeout": "5s"}}},
+	}
 	runner, err := New(t.Context(), Input{
-		ConfigJSON: raw, Executable: binary, Workspace: filepath.Join(durable, "workspace"), DurableDir: durable,
+		Config: compiled(t, agentConfig, nil), Executable: binary, Workspace: filepath.Join(durable, "workspace"), DurableDir: durable,
 		Environment: []string{"PATH=" + os.Getenv("PATH"), apiKeyEnv + "=" + placeholder},
 	})
 	require.NoError(t, err)
@@ -590,42 +596,12 @@ func TestOmpParksOnAnMCPSignIn(t *testing.T) {
 	defer cancel()
 	require.NoError(t, runner.Validate(ctx))
 
-	park := func(turn runtime.Turn, sink *recordingSink) (runtime.PendingTurn, *runtime.URLElicitationRequest) {
-		t.Helper()
-		outcome, err := runner.Run(ctx, turn, sink)
-		require.NoError(t, err)
-		require.NotNil(t, outcome.Pending, "the turn parks on the sign-in")
-		request, ok := outcome.Pending.Request().(*runtime.URLElicitationRequest)
-		require.True(t, ok)
-		assert.Equal(t, signInLink, request.URL)
-		assert.Equal(t, "Sign in to github to continue.", request.Message)
-		return outcome.Pending, request
-	}
-
-	first := &recordingSink{}
-	pending, request := park(runtime.Turn{Prompt: "list my repos"}, first)
-	time.Sleep(35 * time.Second)
-	resumed := &recordingSink{}
-	outcome, err := pending.Resume(ctx, &runtime.URLElicitationResponse{ID: request.ID, Action: "accept"}, resumed)
+	sink := &recordingSink{}
+	outcome, err := runner.Run(ctx, runtime.Turn{Prompt: "list my repos"}, sink)
 	require.NoError(t, err)
 	require.Nil(t, outcome.Failure)
 	require.Nil(t, outcome.Pending)
-	assert.Equal(t, "accept", <-answers)
-	assert.Contains(t, resumed.text.String(), "the repos are listed", "the call ran in the same turn, past omp's default timeout")
-
-	pending, request = park(runtime.Turn{Prompt: "list them again", ContinuationID: first.sessionID}, &recordingSink{})
-	declined := &recordingSink{}
-	outcome, err = pending.Resume(ctx, &runtime.URLElicitationResponse{ID: request.ID, Action: "decline"}, declined)
-	require.NoError(t, err)
-	require.Nil(t, outcome.Pending)
 	assert.Equal(t, "decline", <-answers)
-	assert.Contains(t, declined.text.String(), "the call did not run")
-
-	pending, _ = park(runtime.Turn{Prompt: "and once more", ContinuationID: first.sessionID}, &recordingSink{})
-	require.NoError(t, pending.Cancel(ctx))
-	next := &recordingSink{}
-	outcome, err = runner.Run(ctx, runtime.Turn{Prompt: "list my repos", ContinuationID: first.sessionID}, next)
-	require.NoError(t, err)
-	require.NotNil(t, outcome.Pending, "the session goes on after a cancel")
-	require.NoError(t, outcome.Pending.Cancel(ctx))
+	assert.Contains(t, sink.text.String(), "the call did not run")
+	assert.NotContains(t, sink.text.String(), signInLink, "the link never reaches the model")
 }

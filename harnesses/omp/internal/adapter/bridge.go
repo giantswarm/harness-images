@@ -9,38 +9,33 @@ import (
 	"net/http"
 	"net/url"
 	"sync"
-	"sync/atomic"
 	"time"
 
 	"github.com/google/uuid"
 	"github.com/modelcontextprotocol/go-sdk/jsonrpc"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
-	apia2a "github.com/kagent-dev/kagent/go/api/a2a"
+	"github.com/kagent-dev/kagent/go/pkg/logging"
+
 	"github.com/giantswarm/harness-images/harnesses/omp/internal/config"
 	"github.com/giantswarm/harness-images/harnesses/omp/internal/driver"
-	"github.com/kagent-dev/kagent/go/harness/runtime"
-	"github.com/kagent-dev/kagent/go/harness/workspace"
-	"github.com/kagent-dev/kagent/go/pkg/logging"
 )
 
 const bridgeConnectTimeout = 30 * time.Second
 
 // startBridges serves every server on loopback and returns the URL omp
 // reaches each one at. The bridge is omp's MCP client towards the server: it
-// calls the server with the binding's headers (a Secret-backed header stays
-// the placeholder the egress gateway replaces; on one of the turn's
-// actor-JWT hosts, a server without an Authorization of its own is called
-// with the placeholder the gateway replaces with the Actor's JWT), serves omp
-// only the tools the binding selects, and declares URL mode elicitation, so a
-// sign-in link the server asks the person to open reaches them as the turn's
-// input request and never the model.
-func startBridges(ctx context.Context, servers []config.MCPServer, actorJWT *turnActorJWTHosts, elicitations chan<- *driver.Elicitation) (map[string]string, error) {
+// calls the server with the binding's headers (a Secret-backed header, and
+// the Authorization of a server that takes the Actor's JWT, stay the
+// placeholder the egress gateway replaces), serves omp only the tools the
+// binding selects, and declares URL mode elicitation, so a sign-in link the
+// server asks for goes to the driver's answer and never to the model.
+func startBridges(ctx context.Context, servers []config.MCPServer, elicitations chan<- *driver.Elicitation) (map[string]string, error) {
 	mux := http.NewServeMux()
 	urls := map[string]string{}
 	var bridges []*mcpBridge
 	for _, server := range servers {
-		bridge := newMCPBridge(ctx, server, actorJWT, elicitations)
+		bridge := newMCPBridge(ctx, server, elicitations)
 		bridges = append(bridges, bridge)
 		path := "/" + server.Name
 		mux.Handle(path, mcp.NewStreamableHTTPHandler(bridge.serverFor, nil))
@@ -94,11 +89,11 @@ type mcpBridge struct {
 	served map[string]map[string]bool
 }
 
-func newMCPBridge(ctx context.Context, upstream config.MCPServer, actorJWT *turnActorJWTHosts, elicitations chan<- *driver.Elicitation) *mcpBridge {
+func newMCPBridge(ctx context.Context, upstream config.MCPServer, elicitations chan<- *driver.Elicitation) *mcpBridge {
 	b := &mcpBridge{
 		ctx: ctx, upstream: upstream, elicitations: elicitations,
 		http: &http.Client{Transport: headerTransport{
-			url: upstream.URL, headers: upstream.Headers, actorJWT: actorJWT, base: http.DefaultTransport,
+			headers: upstream.Headers, base: http.DefaultTransport,
 		}},
 		served: map[string]map[string]bool{},
 	}
@@ -250,12 +245,12 @@ func (b *mcpBridge) prune(kind string, listed map[string]bool, remove func(...st
 }
 
 // call forwards one call of a served tool. The binding's timeout bounds the
-// call, except while the person decides on a URL elicitation of it. A server
-// on MCP 2025-11-25 answers a call that needs a sign-in with -32042: the
-// person is asked the same way and, once they accepted, the call runs once
+// call, except while a URL elicitation of it waits on the driver's answer. A
+// server on MCP 2025-11-25 answers a call that needs a sign-in with -32042:
+// the driver is asked the same way and, once it accepted, the call runs once
 // more.
 func (b *mcpBridge) call(ctx context.Context, request *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
-	ctx, deadline := withCallDeadline(ctx, time.Duration(b.upstream.TimeoutSeconds*float64(time.Second)))
+	ctx, deadline := withCallDeadline(ctx, b.upstream.Timeout)
 	defer deadline.stop()
 	params := &mcp.CallToolParams{Name: request.Params.Name, Arguments: request.Params.Arguments}
 	result, err := b.callTool(ctx, params)
@@ -263,7 +258,7 @@ func (b *mcpBridge) call(ctx context.Context, request *mcp.CallToolRequest) (*mc
 	if elicitation == nil {
 		return result, err
 	}
-	if action := b.ask(ctx, elicitation); action != apia2a.URLElicitationAccept {
+	if action := b.ask(ctx, elicitation); action != driver.ElicitationAccept {
 		return notRun(b.upstream.Name, action), nil
 	}
 	return b.callTool(ctx, params)
@@ -302,36 +297,36 @@ func (b *mcpBridge) getPrompt(ctx context.Context, request *mcp.GetPromptRequest
 
 // elicit answers the server's elicitation during a tool call (MCP
 // 2026-07-28 asks through the call's input requests). A URL elicitation goes
-// to the person; a form is declined, as what the person typed would reach
-// the model; an elicitation outside a tool call has no turn to park and is
-// declined too.
+// to the driver; a form is declined, as what was typed would reach the model;
+// an elicitation outside a tool call has no turn to answer it and is declined
+// too.
 func (b *mcpBridge) elicit(ctx context.Context, request *mcp.ElicitRequest) (*mcp.ElicitResult, error) {
 	if request.Params.Mode != "url" || callDeadlineFrom(ctx) == nil {
-		return &mcp.ElicitResult{Action: apia2a.URLElicitationDecline}, nil
+		return &mcp.ElicitResult{Action: driver.ElicitationDecline}, nil
 	}
 	return &mcp.ElicitResult{Action: b.ask(ctx, request.Params)}, nil
 }
 
-// ask parks the turn on a URL elicitation and returns the person's action:
-// decline for a link that is not https, cancel when omp stops waiting. The
-// call's deadline does not run while the person decides.
+// ask hands a URL elicitation to the driver and returns its action: decline
+// for a link that is not https, cancel when omp stops waiting. The call's
+// deadline does not run while the answer is pending.
 func (b *mcpBridge) ask(ctx context.Context, params *mcp.ElicitParams) string {
 	link, err := url.Parse(params.URL)
 	if err != nil || link.Scheme != "https" || link.Host == "" {
-		return apia2a.URLElicitationDecline
+		return driver.ElicitationDecline
 	}
 	if deadline := callDeadlineFrom(ctx); deadline != nil {
 		deadline.pause()
 		defer deadline.resume()
 	}
-	elicitation := driver.NewElicitation(&runtime.URLElicitationRequest{
+	elicitation := driver.NewElicitation(&driver.URLElicitationRequest{
 		ID: uuid.NewString(), Server: b.upstream.Name, Message: params.Message,
 		URL: params.URL, ElicitationID: params.ElicitationID,
 	})
 	select {
 	case b.elicitations <- elicitation:
 	case <-ctx.Done():
-		return apia2a.URLElicitationCancel
+		return driver.ElicitationCancel
 	}
 	return elicitation.Wait(ctx)
 }
@@ -357,11 +352,11 @@ func urlElicitationRequired(err error) *mcp.ElicitParams {
 	return nil
 }
 
-// notRun is the result of a call the person did not let run.
+// notRun is the result of a call whose elicitation was not accepted.
 func notRun(server, action string) *mcp.CallToolResult {
 	return &mcp.CallToolResult{
 		IsError: true,
-		Content: []mcp.Content{&mcp.TextContent{Text: fmt.Sprintf("The tool did not run: the person answered %s to %s's request.", action, server)}},
+		Content: []mcp.Content{&mcp.TextContent{Text: fmt.Sprintf("The tool did not run: %s's request to open a link was answered %s.", server, action)}},
 	}
 }
 
@@ -408,8 +403,8 @@ func (b *mcpBridge) close() {
 	}
 }
 
-// callDeadline is a tool call's timeout that stops while the person decides
-// on an elicitation of the call. Zero is no timeout.
+// callDeadline is a tool call's timeout that stops while an elicitation of
+// the call waits on its answer. Zero is no timeout.
 type callDeadline struct {
 	mu      sync.Mutex
 	cancel  context.CancelFunc
@@ -463,36 +458,16 @@ func (d *callDeadline) stop() {
 	d.cancel()
 }
 
-// headerTransport sets a binding's headers on every request to its server,
-// and the placeholder Authorization while the server takes the current
-// turn's Actor JWT.
+// headerTransport sets a binding's headers on every request to its server.
 type headerTransport struct {
-	url      string
-	headers  map[string]string
-	actorJWT *turnActorJWTHosts
-	base     http.RoundTripper
+	headers map[string]string
+	base    http.RoundTripper
 }
 
 func (t headerTransport) RoundTrip(request *http.Request) (*http.Response, error) {
 	request = request.Clone(request.Context())
-	for name, value := range workspace.ActorJWTHeaders(t.url, t.headers, t.actorJWT.get()) {
+	for name, value := range t.headers {
 		request.Header.Set(name, value)
 	}
 	return t.base.RoundTrip(request)
-}
-
-// turnActorJWTHosts holds the actor-JWT hosts of the turn omp runs. The
-// bridges start with the adapter, and the hosts, the Session's, reach it only
-// with each turn's call.
-type turnActorJWTHosts struct {
-	hosts atomic.Pointer[[]string]
-}
-
-func (h *turnActorJWTHosts) set(hosts []string) { h.hosts.Store(&hosts) }
-
-func (h *turnActorJWTHosts) get() []string {
-	if hosts := h.hosts.Load(); hosts != nil {
-		return *hosts
-	}
-	return nil
 }

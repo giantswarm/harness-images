@@ -1,11 +1,11 @@
-// Package config reads the ADK-shaped configuration Kagent compiles for a BYO
-// Harness and narrows it to what the omp adapter implements. A field the
+// Package config reads the ADK configuration Kagent compiles for a BYO Harness
+// and narrows it to what the omp adapter implements. A field the
 // adapter cannot honour is refused with the reason rather than dropped, so an
 // Agent never runs with less than its definition asks for.
 package config
 
 import (
-	"encoding/json"
+	"cmp"
 	"fmt"
 	"maps"
 	"net/url"
@@ -13,9 +13,11 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"time"
 
-	"github.com/kagent-dev/kagent/go/api/adk"
+	runtimeconfig "github.com/kagent-dev/kagent/go/adk/pkg/config"
 	"github.com/kagent-dev/kagent/go/api/agentplugin"
+	configv1 "github.com/kagent-dev/kagent/go/api/gen/kagent/config/v1"
 )
 
 const (
@@ -27,6 +29,10 @@ const (
 
 // Config is the part of the compiled Agent the omp adapter runs.
 type Config struct {
+	// Runtime is the process configuration the controller compiles for every
+	// runtime: control plane, log level, request limit and telemetry. It is
+	// never nil.
+	Runtime     *configv1.ADKRuntimeConfig
 	Model       Model
 	Instruction string
 	// MCPServers are the Agent's Streamable HTTP servers in compiled order,
@@ -85,7 +91,8 @@ type MCPServer struct {
 	// from; the bridge holds their values, so omp's environment need not.
 	HeaderVariables []string
 	Tools           []string
-	TimeoutSeconds  float64
+	// Timeout bounds one call to the server; zero leaves it unbounded.
+	Timeout time.Duration
 }
 
 // DefaultAnthropicBaseURL is the endpoint of a ModelConfig without baseUrl.
@@ -104,26 +111,31 @@ var sharedAgentName = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]*$`)
 // bundled agent's name replaces it, the default task agent included.
 var reservedAgentNames = []string{"main", "sub", "task", "sonic", "scout", "reviewer", "security-reviewer", "seance"}
 
-// Parse decodes KAGENT_CONFIG_JSON. lookupEnv resolves the __KAGENT_ENV[NAME]__
-// tokens the compiler writes for Secret-backed headers.
+// Parse decodes the configuration document of the bootstrap bundle. lookupEnv
+// resolves the __KAGENT_ENV[NAME]__ tokens the compiler writes for
+// Secret-backed headers.
 func Parse(raw []byte, lookupEnv func(string) (string, bool)) (Config, error) {
-	var agent adk.AgentConfig
-	if err := json.Unmarshal(raw, &agent); err != nil {
+	var document configv1.ADKConfig
+	if err := runtimeconfig.Unmarshal(raw, &document); err != nil {
 		return Config{}, fmt.Errorf("decode agent configuration: %w", err)
 	}
-	if err := refuseUnsupported(&agent); err != nil {
+	agent := document.GetAgent()
+	if agent == nil {
+		return Config{}, fmt.Errorf("the agent configuration has no agent")
+	}
+	if err := refuseUnsupported(agent); err != nil {
 		return Config{}, err
 	}
-	model, err := parseModel(agent.Model, lookupEnv)
+	model, err := parseModel(agent.GetModel(), lookupEnv)
 	if err != nil {
 		return Config{}, err
 	}
-	cfg := Config{Model: model, Instruction: agent.Instruction}
+	cfg := Config{Runtime: runtimeconfig.ProcessConfig(&document), Model: model, Instruction: agent.GetInstruction()}
 	skills := &skillSet{}
-	if _, err := skills.add(agent.AgentPlugins); err != nil {
+	if _, err := skills.add(agent.GetAgentPlugins()); err != nil {
 		return Config{}, err
 	}
-	for _, child := range agent.SubAgents {
+	for _, child := range agent.GetSubAgents() {
 		shared, err := parseSharedAgent(model, child, skills, lookupEnv)
 		if err != nil {
 			return Config{}, err
@@ -134,7 +146,7 @@ func Parse(raw []byte, lookupEnv func(string) (string, bool)) (Config, error) {
 		cfg.Skills = &skills.resources
 	}
 	used := map[string]int{}
-	for index, tool := range agent.HttpTools {
+	for index, tool := range agent.GetHttpTools() {
 		server, err := parseMCPServer(index, tool, lookupEnv)
 		if err != nil {
 			return Config{}, err
@@ -145,17 +157,17 @@ func Parse(raw []byte, lookupEnv func(string) (string, bool)) (Config, error) {
 	return cfg, nil
 }
 
-func refuseUnsupported(agent *adk.AgentConfig) error {
+func refuseUnsupported(agent *configv1.ADKAgentConfig) error {
 	switch {
-	case len(agent.SseTools) > 0:
+	case len(agent.GetSseTools()) > 0:
 		return fmt.Errorf("SSE MCP servers are not supported by the omp Harness; use Streamable HTTP")
-	case len(agent.StdioTools) > 0:
+	case len(agent.GetStdioTools()) > 0:
 		return fmt.Errorf("stdio MCP servers are not supported by the omp Harness")
-	case len(agent.RemoteAgents) > 0:
+	case len(agent.GetRemoteAgents()) > 0:
 		return fmt.Errorf("remote agent bindings are not supported by the omp Harness")
-	case agent.Memory != nil:
+	case agent.GetMemory() != nil:
 		return fmt.Errorf("memory is not supported by the omp Harness")
-	case agent.Output != nil:
+	case agent.GetOutput() != nil:
 		return fmt.Errorf("structured output is not supported by the omp Harness")
 	}
 	return nil
@@ -163,42 +175,42 @@ func refuseUnsupported(agent *adk.AgentConfig) error {
 
 // parseSharedAgent narrows a Shared binding to what omp's task agents carry: a
 // prompt, a model of the root's provider and skills.
-func parseSharedAgent(root Model, child *adk.AgentConfig, skills *skillSet, lookupEnv func(string) (string, bool)) (SharedAgent, error) {
+func parseSharedAgent(root Model, child *configv1.ADKAgentConfig, skills *skillSet, lookupEnv func(string) (string, bool)) (SharedAgent, error) {
 	if child == nil {
 		return SharedAgent{}, fmt.Errorf("a Shared agent binding has no configuration")
 	}
-	name := child.Name
+	name := child.GetName()
 	switch {
 	case !sharedAgentName.MatchString(name):
 		return SharedAgent{}, fmt.Errorf("shared agent %q: the omp Harness needs a binding name of letters, digits, '.', '_' and '-' that starts with a letter or digit", name)
 	case slices.Contains(reservedAgentNames, strings.ToLower(name)):
 		return SharedAgent{}, fmt.Errorf("shared agent %q: the name is one omp reserves for its own sessions or bundled agents", name)
-	case strings.TrimSpace(child.Description) == "":
+	case strings.TrimSpace(child.GetDescription()) == "":
 		return SharedAgent{}, fmt.Errorf("shared agent %q has no description", name)
-	case len(child.HttpTools) > 0 || len(child.SseTools) > 0 || len(child.StdioTools) > 0:
+	case len(child.GetHttpTools()) > 0 || len(child.GetSseTools()) > 0 || len(child.GetStdioTools()) > 0:
 		// omp hands a task agent proxies of every MCP tool its parent has;
 		// the tools allowlist of an agent file selects built-in tools only.
 		return SharedAgent{}, fmt.Errorf("shared agent %q: MCP tools of a Shared agent are not supported by the omp Harness, whose subagents see every MCP tool of the root", name)
-	case len(child.SubAgents) > 0 || len(child.RemoteAgents) > 0:
+	case len(child.GetSubAgents()) > 0 || len(child.GetRemoteAgents()) > 0:
 		return SharedAgent{}, fmt.Errorf("shared agent %q: nested agent bindings are not supported by the omp Harness", name)
-	case child.Memory != nil:
+	case child.GetMemory() != nil:
 		return SharedAgent{}, fmt.Errorf("shared agent %q: memory is not supported by the omp Harness", name)
-	case child.Output != nil:
+	case child.GetOutput() != nil:
 		return SharedAgent{}, fmt.Errorf("shared agent %q: structured output is not supported by the omp Harness", name)
 	}
-	model, err := parseModel(child.Model, lookupEnv)
+	model, err := parseModel(child.GetModel(), lookupEnv)
 	if err != nil {
 		return SharedAgent{}, fmt.Errorf("shared agent %q: %w", name, err)
 	}
 	if model.BaseURL != root.BaseURL || model.MaxTokens != root.MaxTokens || !maps.Equal(model.Headers, root.Headers) {
 		return SharedAgent{}, fmt.Errorf("shared agent %q must use the root agent's provider and authentication configuration", name)
 	}
-	selected, err := skills.add(child.AgentPlugins)
+	selected, err := skills.add(child.GetAgentPlugins())
 	if err != nil {
 		return SharedAgent{}, fmt.Errorf("shared agent %q: %w", name, err)
 	}
 	return SharedAgent{
-		Name: name, Description: child.Description, Instruction: child.Instruction, ModelID: model.ID, Skills: selected,
+		Name: name, Description: child.GetDescription(), Instruction: child.GetInstruction(), ModelID: model.ID, Skills: selected,
 	}, nil
 }
 
@@ -220,10 +232,11 @@ func (s *skillSet) empty() bool {
 }
 
 // add joins one agent's selections and returns the names it selects.
-func (s *skillSet) add(resources *agentplugin.Resources) ([]string, error) {
-	if resources == nil {
+func (s *skillSet) add(plugins *configv1.ADKAgentPlugins) ([]string, error) {
+	if plugins == nil {
 		return nil, nil
 	}
+	resources := runtimeconfig.PluginResources(plugins)
 	var names []string
 	selects := func(name string, origin skillOrigin) (bool, error) {
 		if slices.Contains(names, name) {
@@ -277,65 +290,54 @@ func (s *skillSet) claim(name string, origin skillOrigin) (bool, error) {
 	return false, nil
 }
 
-func parseModel(model adk.Model, lookupEnv func(string) (string, bool)) (Model, error) {
-	anthropic, ok := model.(*adk.Anthropic)
-	if !ok || anthropic == nil {
-		kind := "none"
-		if model != nil {
-			kind = model.GetType()
-		}
-		return Model{}, fmt.Errorf("the omp Harness needs an Anthropic ModelConfig, got %q", kind)
+func parseModel(model *configv1.ADKModelConfig, lookupEnv func(string) (string, bool)) (Model, error) {
+	anthropic := model.GetAnthropic()
+	if anthropic == nil {
+		return Model{}, fmt.Errorf("the omp Harness needs an Anthropic ModelConfig, got %q", cmp.Or(runtimeconfig.ModelType(model), "none"))
 	}
 	switch {
-	case strings.TrimSpace(anthropic.Model) == "":
+	case strings.TrimSpace(model.GetModel()) == "":
 		return Model{}, fmt.Errorf("the Anthropic ModelConfig names no model")
-	case anthropic.APIKeyPassthrough:
+	case model.GetApiKeyPassthrough():
 		return Model{}, fmt.Errorf("API key passthrough is not supported by the omp Harness")
-	case anthropic.TLSInsecureSkipVerify != nil && *anthropic.TLSInsecureSkipVerify,
-		anthropic.TLSCACertPath != nil && *anthropic.TLSCACertPath != "",
-		anthropic.TLSDisableSystemCAs != nil && *anthropic.TLSDisableSystemCAs:
+	case model.GetTlsInsecureSkipVerify(), model.GetTlsCaCertPath() != "", model.GetTlsDisableSystemCas():
 		return Model{}, fmt.Errorf("custom model TLS is not supported by the omp Harness")
 	}
-	baseURL := strings.TrimRight(strings.TrimSpace(anthropic.BaseUrl), "/")
+	baseURL := strings.TrimRight(strings.TrimSpace(anthropic.GetBaseUrl()), "/")
 	if baseURL == "" {
 		baseURL = DefaultAnthropicBaseURL
 	}
 	if err := requireHTTPURL("model base URL", baseURL); err != nil {
 		return Model{}, err
 	}
-	headers, _, err := expandHeaders(anthropic.Headers, lookupEnv)
+	headers, _, err := expandHeaders(model.GetHeaders(), lookupEnv)
 	if err != nil {
 		return Model{}, fmt.Errorf("model headers: %w", err)
 	}
-	result := Model{ID: anthropic.Model, BaseURL: baseURL, Headers: headers}
-	if anthropic.MaxTokens != nil {
-		result.MaxTokens = *anthropic.MaxTokens
-	}
-	return result, nil
+	return Model{ID: model.GetModel(), BaseURL: baseURL, Headers: headers, MaxTokens: int(anthropic.GetMaxTokens())}, nil
 }
 
-func parseMCPServer(index int, tool adk.HttpMcpServerConfig, lookupEnv func(string) (string, bool)) (MCPServer, error) {
-	params := tool.Params
+func parseMCPServer(index int, tool *configv1.ADKHTTPMCPServerConfig, lookupEnv func(string) (string, bool)) (MCPServer, error) {
+	params := tool.GetParams()
 	switch {
-	case tool.RequireApproval:
+	case tool.GetRequireApproval():
 		return MCPServer{}, fmt.Errorf("MCP server %d: tool approval is not supported by the omp Harness", index)
-	case params.TLSInsecureSkipVerify != nil && *params.TLSInsecureSkipVerify,
-		params.TLSCACertPath != nil && *params.TLSCACertPath != "",
-		params.TLSDisableSystemCAs != nil && *params.TLSDisableSystemCAs:
+	case tool.GetTokenPassthrough():
+		return MCPServer{}, fmt.Errorf("MCP server %d: token passthrough is not supported by the omp Harness", index)
+	case params.GetTlsInsecureSkipVerify(), params.GetTlsCaCertPath() != "", params.GetTlsDisableSystemCas():
 		return MCPServer{}, fmt.Errorf("MCP server %d: custom TLS is not supported by the omp Harness", index)
 	}
-	if err := requireHTTPURL(fmt.Sprintf("MCP server %d URL", index), params.Url); err != nil {
+	if err := requireHTTPURL(fmt.Sprintf("MCP server %d URL", index), params.GetUrl()); err != nil {
 		return MCPServer{}, err
 	}
-	headers, variables, err := expandHeaders(params.Headers, lookupEnv)
+	headers, variables, err := expandHeaders(params.GetHeaders(), lookupEnv)
 	if err != nil {
 		return MCPServer{}, fmt.Errorf("MCP server %d headers: %w", index, err)
 	}
-	server := MCPServer{URL: params.Url, Headers: headers, HeaderVariables: variables, Tools: tool.Tools}
-	if params.Timeout != nil {
-		server.TimeoutSeconds = *params.Timeout
-	}
-	return server, nil
+	return MCPServer{
+		URL: params.GetUrl(), Headers: headers, HeaderVariables: variables, Tools: tool.GetTools(),
+		Timeout: params.GetTimeout().AsDuration(),
+	}, nil
 }
 
 // expandHeaders resolves the compiler's __KAGENT_ENV[NAME]__ tokens and
@@ -411,4 +413,18 @@ func (c *Config) AddMCPServer(server MCPServer) error {
 	server.Name = name
 	c.MCPServers = append(c.MCPServers, server)
 	return nil
+}
+
+// LookupEnvironment resolves a variable of environment as the process
+// environment would: the last entry of a name wins.
+func LookupEnvironment(environment []string) func(string) (string, bool) {
+	return func(name string) (string, bool) {
+		prefix := name + "="
+		for _, item := range slices.Backward(environment) {
+			if value, ok := strings.CutPrefix(item, prefix); ok {
+				return value, true
+			}
+		}
+		return "", false
+	}
 }
