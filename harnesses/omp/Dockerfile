@@ -1,11 +1,12 @@
+# The build context is the repository's harnesses/ directory.
 ARG BASE_IMAGE_REGISTRY=cgr.dev
 ARG BUILDPLATFORM
-FROM --platform=$BUILDPLATFORM ${BASE_IMAGE_REGISTRY}/chainguard/go:latest AS builder
+FROM --platform=$BUILDPLATFORM ${BASE_IMAGE_REGISTRY}/chainguard/go:latest@sha256:baae5de489700d3d30c6fb3e681c55f5720cfa44696f02f32b6a70bdecc37b97 AS builder
 ARG TARGETARCH
 ARG TARGETOS
 
 WORKDIR /workspace
-COPY go.mod go.sum ./
+COPY omp/go.mod omp/go.sum ./
 # go mod download retries a transient proxy error; a missing module still fails on the third attempt.
 RUN --mount=type=cache,target=/root/go/pkg/mod,rw \
     --mount=type=cache,target=/root/.cache/go-build,rw \
@@ -14,17 +15,13 @@ RUN --mount=type=cache,target=/root/go/pkg/mod,rw \
         status=$?; [ "$attempt" -lt 3 ] || exit "$status"; \
         echo "go mod download failed (attempt $attempt of 3), retrying in 5s" >&2; sleep 5; \
     done
-COPY api/ api/
-COPY adk/ adk/
-COPY core/ core/
-COPY harness/ harness/
-COPY pkg/ pkg/
+COPY omp/ ./
 RUN --mount=type=cache,target=/root/go/pkg/mod,rw \
     --mount=type=cache,target=/root/.cache/go-build,rw \
     CGO_ENABLED=0 GOOS=${TARGETOS:-linux} GOARCH=${TARGETARCH} \
-    go build -trimpath -o /kagent-omp ./harness/omp/cmd
+    go build -trimpath -o /kagent-omp ./cmd
 
-FROM alpine:3.22
+FROM alpine:3.22@sha256:49340b346798875b5592e5d420241f2f9cfba5f47e62ebb1446a1b34734e898f
 ARG OMP_VERSION=18.22.2
 ARG OMP_AMD64_SHA256=0777c24ca757acf67c5b3ca4da0653233247cd191fe6a55bb2d41c8613ea1fc6
 ARG OMP_ARM64_SHA256=a8c3cc9a0c8c24470fafee8c94bb1cbe30e979772784237f9025db5515990166
@@ -60,7 +57,7 @@ ENV HOME=/data
 WORKDIR /
 EXPOSE 80
 
-LABEL org.opencontainers.image.source="https://github.com/giantswarm/kagent-upstream"
+LABEL org.opencontainers.image.source="https://github.com/giantswarm/harness-images"
 LABEL org.opencontainers.image.description="Kagent oh-my-pi (omp) BYO Harness adapter"
 LABEL org.opencontainers.image.version="$VERSION"
 
