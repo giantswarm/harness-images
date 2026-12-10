@@ -1,2 +1,33 @@
 // Repo-owned Renovate overrides. Edit this file; devctl preserves it.
-{}
+{
+  "packageRules": [
+    {
+      // A harness CLI bump is one reviewable pull request: the image's ARG
+      // line and the Go constant move together.
+      "matchDepNames": ["oh-my-pi"],
+      "prBodyNotes": [
+        "The image installs the vendor's binary by `*_SHA256` ARGs, which Renovate does not move: the `Harness CLI pins` workflow commits the vendor's checksums to this branch (`scripts/harness-pins.sh update`)."
+      ]
+    }
+  ],
+  "customManagers": [
+    {
+      // omp (oh-my-pi): the tag of harnesses/omp/Dockerfile and the version
+      // the harness expects of the installed binary. The checksums (the
+      // release's SHA256SUMS.txt) move with the Harness CLI pins workflow.
+      "customType": "regex",
+      "managerFilePatterns": [
+        "/^harnesses/omp/Dockerfile$/",
+        "/^harnesses/omp/internal/config/config\\.go$/"
+      ],
+      "matchStrings": [
+        "ARG OMP_VERSION=(?<currentValue>\\S+)",
+        "PinnedOmpVersion\\s*=\\s*\"(?<currentValue>[^\"]+)\""
+      ],
+      "depNameTemplate": "oh-my-pi",
+      "datasourceTemplate": "github-releases",
+      "packageNameTemplate": "can1357/oh-my-pi",
+      "extractVersionTemplate": "^v(?<version>.+)$"
+    }
+  ]
+}

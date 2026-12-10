@@ -1,7 +1,7 @@
 # omp Harness
 
 The omp Harness runs [oh-my-pi](https://github.com/can1357/oh-my-pi) (omp)
-`18.11.0` as a bring-your-own Harness. Kagent has no omp runtime, so a `Harness`
+`18.22.2` as a bring-your-own Harness. Kagent has no omp runtime, so a `Harness`
 names the `omp-harness` image by digest with `workload.command` set, and the
 controller compiles the Agent into the ADK configuration (`kagent.config.v1.ADKConfig`)
 it gives every BYO Harness in the bootstrap bundle that `KAGENT_BOOTSTRAP_JSON`
@@ -116,7 +116,7 @@ The image installs omp's `omp-linux-musl-{x64,arm64}` release binary, checked
 against the `OMP_*_SHA256` arguments of the [`Dockerfile`](Dockerfile).
 `PinnedOmpVersion` in [`internal/config`](internal/config/config.go) is the only
 version the harness accepts. Renovate moves both with every omp release;
-`scripts/fork/harness-pins.sh` writes the checksums from the release's
+[`scripts/harness-pins.sh`](../../scripts/harness-pins.sh) writes the checksums from the release's
 `SHA256SUMS.txt`.
 
 ## Tests

@@ -1,0 +1,77 @@
+name: Harness CLI pins
+
+# Renovate moves the CLI versions of the harness images (renovate-custom.json5)
+# but not their per-architecture sha256 ARGs, which come from the vendors' own
+# checksum documents and no Renovate datasource reads. This workflow completes
+# the bump on Renovate's branch: it writes the vendors' checksums for the new
+# versions (scripts/harness-pins.sh update) and pushes them as one commit, so
+# the pull request carries the pin and its checksums and its checks run on the
+# complete bump. The push is the heraldbot App's: a push with the workflow's own
+# token would start no workflow on the new head.
+on:
+  push:
+    branches: ["renovate/oh-my-pi-**"]
+  pull_request:
+    paths:
+      - "harnesses/*/Dockerfile"
+      - "harnesses/*/internal/config/config.go"
+      - "scripts/harness-pins.sh"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: harness-pins-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  check:
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Versions agree and checksums are the vendor's
+        run: scripts/harness-pins.sh check
+
+  checksums:
+    # The App's own push starts this workflow again; that run has nothing to do.
+    if: github.event_name == 'push' && github.event.head_commit.author.email != '149080493+heraldbot[bot]@users.noreply.github.com'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # The push below authenticates as the App; a persisted checkout
+          # header would be sent beside it and refused.
+          persist-credentials: false
+      - name: Write the vendors' checksums for the pinned versions
+        id: update
+        run: |
+          scripts/harness-pins.sh update
+          if git diff --quiet; then
+            echo "changed=false" >> "$GITHUB_OUTPUT"
+          else
+            git diff --stat
+            echo "changed=true" >> "$GITHUB_OUTPUT"
+          fi
+      - name: Mint the bot token
+        if: steps.update.outputs.changed == 'true'
+        id: app
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        with:
+          client-id: ${{ secrets.HERALD_CLIENT_ID }}
+          private-key: ${{ secrets.HERALD_APP_KEY }}
+      - name: Push the checksums to the branch
+        if: steps.update.outputs.changed == 'true'
+        env:
+          TOKEN: ${{ steps.app.outputs.token }}
+        run: |
+          git config user.name "HeraldBot[bot]"
+          git config user.email "149080493+heraldbot[bot]@users.noreply.github.com"
+          git commit -qsam "chore(deps): the harness CLI checksums of ${GITHUB_REF_NAME#renovate/}"
+          auth=$(printf 'x-access-token:%s' "$TOKEN" | base64 -w0)
+          echo "::add-mask::${auth}"
+          git -c "http.https://github.com/.extraheader=AUTHORIZATION: basic ${auth}" push origin "HEAD:${GITHUB_REF}"
