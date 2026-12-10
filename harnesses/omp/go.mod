@@ -142,6 +142,6 @@ require (
 )
 
 replace (
-	github.com/kagent-dev/kagent/go => github.com/giantswarm/kagent-upstream/go v0.0.0-20261210101750-f5d9176ba067
+	github.com/kagent-dev/kagent/go => github.com/giantswarm/kagent-upstream/go v0.0.0-20261210104511-f283fa6ffb8b
 	go.ate.dev/substrate => github.com/giantswarm/substrate v0.0.0-20261208172554-0c8ae9ba4c42
 )

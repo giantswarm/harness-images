@@ -7,7 +7,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
-	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
@@ -17,7 +16,6 @@ import (
 	"github.com/kagent-dev/kagent/go/harness/runtime"
 	utils "github.com/kagent-dev/kagent/go/harness/runtime/procutil"
 	"github.com/kagent-dev/kagent/go/harness/workspace"
-	"golang.org/x/sys/unix"
 )
 
 // ProcessConfig contains the adapter's inputs for one omp process. Args are
@@ -265,7 +263,7 @@ func (d *ProcessDriver) stop(session *processSession) {
 	select {
 	case <-session.wait:
 	case <-time.After(d.config.InterruptGrace):
-		_ = killProcessGroup(session.command.Process)
+		_ = utils.KillProcessGroup(session.command.Process)
 		<-session.wait
 	}
 }
@@ -283,10 +281,4 @@ func (d *ProcessDriver) protocolError(err error, stderr *utils.BoundedBuffer) er
 		return err
 	}
 	return fmt.Errorf("%w: %s", err, message)
-}
-
-// killProcessGroup sends SIGKILL to the process group ConfigureProcessGroup
-// started process in.
-func killProcessGroup(process *os.Process) error {
-	return unix.Kill(-process.Pid, unix.SIGKILL)
 }
