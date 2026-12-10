@@ -1,0 +1,43 @@
+name: Harness integration tests
+
+# The integration tests of a harness run its pinned CLI, which the nested Go
+# module tests do not have, so they skip there. This workflow builds the
+# harness image and runs the tests inside it, against the CLI the image ships.
+on:
+  pull_request:
+    paths:
+      - "harnesses/**"
+      - ".github/workflows/harness-integration.yaml"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: harness-integration-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  omp:
+    runs-on: ubuntu-26.04
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Set up Go
+        uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version-file: harnesses/omp/go.mod
+          cache-dependency-path: harnesses/omp/go.sum
+      - name: Build the image
+        run: docker build -t harness-omp:test -f harnesses/omp/Dockerfile harnesses
+      - name: Build the test binary
+        working-directory: harnesses/omp
+        env:
+          CGO_ENABLED: "0"
+        run: go test -c -o "$RUNNER_TEMP/adapter.test" ./internal/adapter
+      - name: Run the integration tests against the image's omp
+        run: |
+          docker run --rm -v "$RUNNER_TEMP/adapter.test:/adapter.test:ro" \
+            -e KAGENT_OMP_BINARY=/usr/local/bin/omp -e HOME=/tmp \
+            --entrypoint /adapter.test harness-omp:test -test.run '^TestOmp' -test.v
