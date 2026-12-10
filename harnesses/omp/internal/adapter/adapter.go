@@ -107,7 +107,7 @@ func New(ctx context.Context, input Input) (*driver.ProcessDriver, error) {
 	return driver.NewProcessDriver(driver.ProcessConfig{
 		Executable: input.Executable, ExpectedVersion: config.PinnedOmpVersion, Args: runArgs(cfg, input.Workspace, paths),
 		Workspace: input.Workspace, SessionDir: paths.sessions,
-		Environment:   nativeEnvironment(input.Environment, paths, heldByBridges(cfg.MCPServers, bridged)),
+		Environment:   nativeEnvironment(input.Environment, paths, bridgedHeaderVariables(cfg.MCPServers, bridged)),
 		MaxFrameBytes: maxFrameBytes, MaxStderrBytes: maxStderrBytes, InterruptGrace: interruptGrace,
 		Prepare: prepare,
 	}), nil
@@ -152,7 +152,7 @@ func newPaths(durableDir string) paths {
 	return paths{
 		home: home, agent: agent, skills: filepath.Join(agent, "skills"),
 		agents:   filepath.Join(agent, "agents"),
-		sessions: filepath.Join(root, "sessions"), overlay: filepath.Join(agent, "kagent.yml"),
+		sessions: filepath.Join(root, "sessions"), overlay: filepath.Join(agent, "overlay.yml"),
 		models: filepath.Join(agent, "models.yml"), mcp: filepath.Join(agent, "mcp.json"),
 		instruction: filepath.Join(agent, "instruction.md"),
 		packages:    filepath.Join(root, "packages"), pluginData: filepath.Join(root, "plugin-data"),
@@ -175,13 +175,13 @@ func runArgs(cfg config.Config, workspace string, paths paths) []string {
 }
 
 type settings struct {
-	DisabledProviders []string       `json:"disabledProviders"`
-	EnabledProviders  []string       `json:"enabledProviders"`
-	MCP               mcpSettings    `json:"mcp"`
-	Skills            skillSettings  `json:"skills"`
-	Startup           startupSetting `json:"startup"`
-	Dev               devSettings    `json:"dev"`
-	Tools             toolSettings   `json:"tools"`
+	DisabledProviders []string        `json:"disabledProviders"`
+	EnabledProviders  []string        `json:"enabledProviders"`
+	MCP               mcpSettings     `json:"mcp"`
+	Skills            skillSettings   `json:"skills"`
+	Startup           startupSettings `json:"startup"`
+	Dev               devSettings     `json:"dev"`
+	Tools             toolSettings    `json:"tools"`
 }
 
 type mcpSettings struct {
@@ -202,7 +202,7 @@ type skillSettings struct {
 	EnableCodexUser     bool `json:"enableCodexUser"`
 }
 
-type startupSetting struct {
+type startupSettings struct {
 	CheckUpdate bool `json:"checkUpdate"`
 }
 
@@ -225,7 +225,7 @@ func settingsOverlay() settings {
 		DisabledProviders: disabledSources, EnabledProviders: []string{},
 		MCP:     mcpSettings{EnableProjectConfig: false, StartupTimeoutMs: 30000},
 		Skills:  skillSettings{EnablePiUser: true},
-		Startup: startupSetting{CheckUpdate: false},
+		Startup: startupSettings{CheckUpdate: false},
 		Dev:     devSettings{AutoQA: false},
 		Tools:   toolSettings{ApprovalMode: "yolo", Xdev: false},
 	}
@@ -391,10 +391,10 @@ func writeSharedAgents(paths paths, agents []config.SharedAgent) error {
 	return nil
 }
 
-// heldByBridges are the header variables of the bridged servers: their
+// bridgedHeaderVariables are the header variables of the bridged servers: their
 // bridge sends those headers, so omp and the shell commands it runs never
 // read the placeholders and cannot reach a server's unselected tools with them.
-func heldByBridges(servers []config.MCPServer, bridged map[string]string) []string {
+func bridgedHeaderVariables(servers []config.MCPServer, bridged map[string]string) []string {
 	var variables []string
 	for _, server := range servers {
 		if _, ok := bridged[server.Name]; ok {

@@ -17,7 +17,7 @@ import (
 	"github.com/kagent-dev/kagent/go/harness/runtime"
 )
 
-func TestWorkspaceDispatchReachesOMPProcess(t *testing.T) {
+func TestWorkspaceDispatchReachesTheOmpProcess(t *testing.T) {
 	for _, binary := range []string{"git", "curl"} {
 		if _, err := exec.LookPath(binary); err != nil {
 			t.Skip(binary + " is required")

@@ -16,7 +16,9 @@ import (
 	"github.com/giantswarm/harness-images/harnesses/omp/internal/config"
 )
 
-const bridgeConnectTimeout = 30 * time.Second
+// serverRequestTimeout bounds the bridge's own requests to the server: the
+// initialize request and the list requests.
+const serverRequestTimeout = 30 * time.Second
 
 // startBridges serves every server on loopback and returns the URL omp
 // reaches each one at. The bridge is omp's MCP client towards the server: it
@@ -180,7 +182,7 @@ const (
 func (b *mcpBridge) sync(session *mcp.ClientSession, server *mcp.Server) error {
 	b.syncMu.Lock()
 	defer b.syncMu.Unlock()
-	ctx, cancel := context.WithTimeout(b.ctx, bridgeConnectTimeout)
+	ctx, cancel := context.WithTimeout(b.ctx, serverRequestTimeout)
 	defer cancel()
 	selected := make(map[string]bool, len(b.upstream.Tools))
 	for _, tool := range b.upstream.Tools {
@@ -316,7 +318,7 @@ func (b *mcpBridge) connectLocked() (*mcp.ClientSession, error) {
 	if b.session != nil {
 		return b.session, nil
 	}
-	ctx, cancel := context.WithTimeout(b.ctx, bridgeConnectTimeout)
+	ctx, cancel := context.WithTimeout(b.ctx, serverRequestTimeout)
 	defer cancel()
 	session, err := b.client.Connect(ctx, &mcp.StreamableClientTransport{Endpoint: b.upstream.URL, HTTPClient: b.http}, nil)
 	if err != nil {

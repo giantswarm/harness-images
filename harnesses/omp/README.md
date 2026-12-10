@@ -120,7 +120,7 @@ The image installs omp's `omp-linux-musl-{x64,arm64}` release binary, checked
 against the `OMP_*_SHA256` arguments of the [`Dockerfile`](Dockerfile).
 `PinnedOmpVersion` in [`internal/config`](internal/config/config.go) is the only
 version the harness accepts. Renovate moves both with every omp release;
-[`scripts/harness-pins.sh`](../../scripts/harness-pins.sh) writes the checksums from the release's
+[`scripts/harness-cli-pins.sh`](../../scripts/harness-cli-pins.sh) writes the checksums from the release's
 `SHA256SUMS.txt`.
 
 ## Tests

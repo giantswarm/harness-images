@@ -5,8 +5,8 @@
 # per-architecture sha256 ARGs come from the vendor's own checksums, which no
 # Renovate datasource reads, so this script owns them.
 #
-#   scripts/harness-pins.sh check   # versions agree, checksums are the vendor's; exit 1 otherwise
-#   scripts/harness-pins.sh update  # rewrite the checksums to the vendor's for the pinned versions
+#   scripts/harness-cli-pins.sh check   # versions agree, checksums are the vendor's; exit 1 otherwise
+#   scripts/harness-cli-pins.sh update  # rewrite the checksums to the vendor's for the pinned versions
 #
 # omp: the release's SHA256SUMS.txt.
 set -euo pipefail
@@ -29,7 +29,7 @@ fetch() { curl -fsSL --retry 3 --max-time 60 "$1"; }
 
 problems=0
 fail() {
-	echo "harness-pins: $*" >&2
+	echo "harness-cli-pins: $*" >&2
 	problems=1
 }
 
@@ -46,9 +46,9 @@ pin() {
 		fail "$label: $df pins $version, $gofile $goconst is '$(const "$gofile" "$goconst")'"
 	if [ "$mode" = check ]; then
 		[ "$(arg "$df" "$amdarg")" = "$amd" ] ||
-			fail "$label $version: $amdarg in $df is not the vendor's checksum ($amd); run: scripts/harness-pins.sh update"
+			fail "$label $version: $amdarg in $df is not the vendor's checksum ($amd); run: scripts/harness-cli-pins.sh update"
 		[ "$(arg "$df" "$armarg")" = "$arm" ] ||
-			fail "$label $version: $armarg in $df is not the vendor's checksum ($arm); run: scripts/harness-pins.sh update"
+			fail "$label $version: $armarg in $df is not the vendor's checksum ($arm); run: scripts/harness-cli-pins.sh update"
 	fi
 	if [ "$mode" = update ]; then
 		sed -i "s/^ARG $amdarg=.*/ARG $amdarg=$amd/;s/^ARG $armarg=.*/ARG $armarg=$arm/" "$df"
@@ -62,7 +62,7 @@ omp_arm=$(awk '$2 == "omp-linux-musl-arm64" {print $1}' <<<"$sums")
 
 for sum in "$omp_amd" "$omp_arm"; do
 	[[ $sum =~ ^[0-9a-f]{64}$ ]] || {
-		echo "harness-pins: a vendor checksum is missing or malformed ('$sum')" >&2
+		echo "harness-cli-pins: a vendor checksum is missing or malformed ('$sum')" >&2
 		exit 1
 	}
 done

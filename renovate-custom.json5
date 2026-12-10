@@ -6,7 +6,7 @@
       // line and the Go constant move together.
       "matchDepNames": ["oh-my-pi"],
       "prBodyNotes": [
-        "The image installs the vendor's binary by `*_SHA256` ARGs, which Renovate does not move: the `Harness CLI pins` workflow commits the vendor's checksums to this branch (`scripts/harness-pins.sh update`)."
+        "The image installs the vendor's binary by `*_SHA256` ARGs, which Renovate does not move: the `Harness CLI pins` workflow commits the vendor's checksums to this branch (`scripts/harness-cli-pins.sh update`)."
       ]
     }
   ],

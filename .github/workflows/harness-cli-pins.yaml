@@ -4,7 +4,7 @@ name: Harness CLI pins
 # but not their per-architecture sha256 ARGs, which come from the vendors' own
 # checksum documents and no Renovate datasource reads. This workflow completes
 # the bump on Renovate's branch: it writes the vendors' checksums for the new
-# versions (scripts/harness-pins.sh update) and pushes them as one commit, so
+# versions (scripts/harness-cli-pins.sh update) and pushes them as one commit, so
 # the pull request carries the pin and its checksums and its checks run on the
 # complete bump. The push is the heraldbot App's: a push with the workflow's own
 # token would start no workflow on the new head.
@@ -15,13 +15,13 @@ on:
     paths:
       - "harnesses/*/Dockerfile"
       - "harnesses/*/internal/config/config.go"
-      - "scripts/harness-pins.sh"
+      - "scripts/harness-cli-pins.sh"
 
 permissions:
   contents: read
 
 concurrency:
-  group: harness-pins-${{ github.ref }}
+  group: harness-cli-pins-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:
@@ -34,7 +34,7 @@ jobs:
         with:
           persist-credentials: false
       - name: Versions agree and checksums are the vendor's
-        run: scripts/harness-pins.sh check
+        run: scripts/harness-cli-pins.sh check
 
   checksums:
     # The App's own push starts this workflow again; that run has nothing to do.
@@ -50,7 +50,7 @@ jobs:
       - name: Write the vendors' checksums for the pinned versions
         id: update
         run: |
-          scripts/harness-pins.sh update
+          scripts/harness-cli-pins.sh update
           if git diff --quiet; then
             echo "changed=false" >> "$GITHUB_OUTPUT"
           else

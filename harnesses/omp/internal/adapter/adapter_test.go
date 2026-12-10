@@ -49,7 +49,7 @@ func TestNativeEnvironmentWithholdsTheBridgesVariables(t *testing.T) {
 		{Name: "muster", HeaderVariables: []string{"KAGENT_CREDENTIAL_A"}},
 		{Name: "open", HeaderVariables: []string{"KAGENT_CREDENTIAL_B"}},
 	}
-	withheld := heldByBridges(servers, map[string]string{"muster": "http://127.0.0.1:1/muster"})
+	withheld := bridgedHeaderVariables(servers, map[string]string{"muster": "http://127.0.0.1:1/muster"})
 	assert.Equal(t, []string{"KAGENT_CREDENTIAL_A"}, withheld)
 
 	environment := []string{
@@ -79,7 +79,7 @@ func TestRunArgsPinTheIsolation(t *testing.T) {
 	p := newPaths("/data")
 	args := runArgs(config.Config{Model: config.Model{ID: "claude-sonnet-4-5"}}, "/data/workspace", p)
 	assert.Equal(t, []string{
-		"--cwd", "/data/workspace", "--config", "/data/omp/agent/kagent.yml", "--model", "kagent/claude-sonnet-4-5",
+		"--cwd", "/data/workspace", "--config", "/data/omp/agent/overlay.yml", "--model", "kagent/claude-sonnet-4-5",
 		"--no-extensions", "--no-rules", "--no-title", "--approval-mode", "yolo",
 	}, args)
 	withInstruction := runArgs(config.Config{Model: config.Model{ID: "m"}, Instruction: "Be brief."}, "/w", p)
