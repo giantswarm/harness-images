@@ -21,7 +21,8 @@ docker build -f harnesses/omp/Dockerfile harnesses   # from the repository root
 
 Some harnesses have integration tests that need the harness CLI. The omp ones
 run when `KAGENT_OMP_BINARY` points at an `omp` binary and are skipped
-otherwise.
+otherwise. The `Harness integration tests` workflow builds the image and runs
+them inside it, against the CLI it ships; the omp README shows the commands.
 
 ## Add a harness
 
