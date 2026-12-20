@@ -100,7 +100,10 @@ no tool, server, rule or provider:
 omp runs as the image's non-root user, the harness's own. The harness process
 is not dumpable, so omp and its commands cannot read its environment or
 memory; omp's environment carries neither the compiled configuration nor the
-header variables of the servers, which only the bridges hold.
+header variables of the servers, which only the bridges hold. It does carry
+the Agent's namespace and name, `KAGENT_AGENT_NAMESPACE` and
+`KAGENT_AGENT_NAME`, so a command omp runs, such as a git hook, can name the
+agent; an inherited value of either is replaced.
 
 omp reads a workspace's `.omp/agents` before the user agents and keeps the
 first agent of a name, and no setting turns that directory off: a repository

@@ -38,7 +38,9 @@ const (
 	// bootstrapEnv locates the bundle holding the compiled configuration,
 	// which names every server and header; omp is given what it needs as
 	// files instead.
-	bootstrapEnv = bootstrap.Environment
+	bootstrapEnv      = bootstrap.Environment
+	agentNamespaceEnv = "KAGENT_AGENT_NAMESPACE"
+	agentNameEnv      = "KAGENT_AGENT_NAME"
 )
 
 // disabledSources are omp's discovery sources besides its own native one,
@@ -107,7 +109,7 @@ func New(ctx context.Context, input Input) (*driver.ProcessDriver, error) {
 	return driver.NewProcessDriver(driver.ProcessConfig{
 		Executable: input.Executable, ExpectedVersion: config.PinnedOmpVersion, Args: runArgs(cfg, input.Workspace, paths),
 		Workspace: input.Workspace, SessionDir: paths.sessions,
-		Environment:   nativeEnvironment(input.Environment, paths, bridgedHeaderVariables(cfg.MCPServers, bridged)),
+		Environment:   nativeEnvironment(input.Environment, paths, bridgedHeaderVariables(cfg.MCPServers, bridged), cfg.Runtime.GetNamespace(), cfg.Runtime.GetName()),
 		MaxFrameBytes: maxFrameBytes, MaxStderrBytes: maxStderrBytes, InterruptGrace: interruptGrace,
 		Prepare: prepare,
 	}), nil
@@ -408,11 +410,19 @@ func bridgedHeaderVariables(servers []config.MCPServer, bridged map[string]strin
 // directory (omp writes logs, native modules and run state under its home)
 // and leaves out the bootstrap descriptor and the variables withheld.
 // PI_CONFIG_DIR and PI_PROFILE would move the agent directory under the home
-// away from the one the adapter writes.
-func nativeEnvironment(environment []string, paths paths, withheld []string) []string {
+// away from the one the adapter writes. KAGENT_AGENT_NAMESPACE and
+// KAGENT_AGENT_NAME name the Agent to the tools omp runs, such as a git hook
+// that records which agent made a commit.
+func nativeEnvironment(environment []string, paths paths, withheld []string, agentNamespace, agentName string) []string {
 	environment = toolpath.Extend(environment)
-	for _, name := range append([]string{bootstrapEnv, "PI_CONFIG_DIR", "PI_PROFILE"}, withheld...) {
+	for _, name := range append([]string{bootstrapEnv, "PI_CONFIG_DIR", "PI_PROFILE", agentNamespaceEnv, agentNameEnv}, withheld...) {
 		environment = unsetEnvironment(environment, name)
+	}
+	if agentName != "" {
+		environment = append(environment, agentNameEnv+"="+agentName)
+		if agentNamespace != "" {
+			environment = append(environment, agentNamespaceEnv+"="+agentNamespace)
+		}
 	}
 	environment = setEnvironment(environment, "HOME", paths.home)
 	return setEnvironment(environment, "PI_CODING_AGENT_DIR", paths.agent)

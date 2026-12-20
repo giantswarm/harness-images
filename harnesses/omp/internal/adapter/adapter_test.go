@@ -60,7 +60,7 @@ func TestNativeEnvironmentWithholdsTheBridgesVariables(t *testing.T) {
 	assert.ElementsMatch(t, []string{
 		"PATH=/bin", "KAGENT_CREDENTIAL_B=q", apiKeyEnv + "=k",
 		"HOME=/data/omp/home", "PI_CODING_AGENT_DIR=/data/omp/agent",
-	}, nativeEnvironment(environment, p, withheld))
+	}, nativeEnvironment(environment, p, withheld, "", ""))
 	assert.Len(t, environment, 8, "the adapter's own environment is not changed")
 }
 
@@ -68,10 +68,26 @@ func TestNativeEnvironmentIncludesToolchainsAndForgeLiterals(t *testing.T) {
 	environment := nativeEnvironment([]string{
 		"PATH=/bin", "KAGENT_TOOL_PATHS=/opt/kagent/tools/github/bin:/opt/kagent/tools/gitlab/bin",
 		"GH_TOKEN=github-sentinel", "GITLAB_TOKEN=gitlab-sentinel", "GLAB_IS_OAUTH2=true", "GITLAB_HOST=forge.example",
-	}, newPaths("/data"), nil)
+	}, newPaths("/data"), nil, "", "")
 	require.Contains(t, environment, "PATH=/bin:/opt/kagent/tools/github/bin:/opt/kagent/tools/gitlab/bin")
 	for _, entry := range []string{"GH_TOKEN=github-sentinel", "GITLAB_TOKEN=gitlab-sentinel", "GLAB_IS_OAUTH2=true", "GITLAB_HOST=forge.example"} {
 		require.Contains(t, environment, entry)
+	}
+}
+
+func TestNativeEnvironmentNamesTheAgent(t *testing.T) {
+	p := newPaths("/data")
+	inherited := []string{"PATH=/bin", agentNameEnv + "=spoofed", agentNamespaceEnv + "=elsewhere"}
+
+	named := nativeEnvironment(inherited, p, nil, "org-a", "reviewer")
+	require.Contains(t, named, agentNameEnv+"=reviewer")
+	require.Contains(t, named, agentNamespaceEnv+"=org-a")
+	require.NotContains(t, named, agentNameEnv+"=spoofed")
+	require.NotContains(t, named, agentNamespaceEnv+"=elsewhere")
+
+	unnamed := nativeEnvironment(inherited, p, nil, "org-a", "")
+	for _, entry := range unnamed {
+		require.NotRegexp(t, "^KAGENT_AGENT_(NAME|NAMESPACE)=", entry, "no agent name, no agent variables")
 	}
 }
 
