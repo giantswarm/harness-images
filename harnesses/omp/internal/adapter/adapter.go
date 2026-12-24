@@ -15,11 +15,11 @@ import (
 
 	"github.com/kagent-dev/kagent/go/api/bootstrap"
 	"github.com/kagent-dev/kagent/go/core/pkg/agentplugins"
-	"github.com/kagent-dev/kagent/go/harness/runtime/procutil"
 	"github.com/kagent-dev/kagent/go/pkg/toolpath"
 
 	"github.com/giantswarm/harness-images/harnesses/omp/internal/config"
 	"github.com/giantswarm/harness-images/harnesses/omp/internal/driver"
+	"github.com/giantswarm/harness-images/harnesses/omp/internal/procutil"
 )
 
 const (
@@ -46,9 +46,8 @@ const (
 // .claude, .codex, .cursor or other configuration reaches omp only through
 // them, so none adds a tool, server, rule or provider.
 var disabledSources = []string{
-	"agent-plugins", "agents", "agents-md", "claude", "claude-md", "claude-plugins", "cline", "codex",
-	"cursor", "custom-context", "gemini", "github", "mcp-json", "omp-plugins", "opencode", "skillshare",
-	"ssh-config", "ssh-json", "vscode", "windsurf",
+	"agent-plugins", "agents", "agents-md", "claude", "claude-md", "claude-plugins", "codex",
+	"custom-context", "mcp-json", "omp-plugins", "opencode", "skillshare", "ssh-config", "ssh-json",
 	"ollama", "llama.cpp", "lm-studio",
 }
 
@@ -190,6 +189,13 @@ type mcpSettings struct {
 	// the first prompt. Each turn is a new process, so a server that answers
 	// later than omp's default window would be missing from the turn.
 	StartupTimeoutMs int `json:"startupTimeoutMs"`
+	// NamespaceThreshold is the tool count above which omp replaces a
+	// server's tools with one bash command, whatever tools.commands says; 0
+	// turns that off.
+	NamespaceThreshold int `json:"namespaceThreshold"`
+	// Shared connects servers through a daemon that outlives the turn's
+	// process; off, the connections end with the turn.
+	Shared bool `json:"shared"`
 }
 
 type skillSettings struct {
@@ -212,9 +218,9 @@ type devSettings struct {
 
 type toolSettings struct {
 	ApprovalMode string `json:"approvalMode"`
-	// Xdev mounts MCP tools as xd:// devices the model drives through write;
-	// off, each is a tool of its own, and its calls stream under its name.
-	Xdev bool `json:"xdev"`
+	// Commands mounts MCP tools as bash commands; off, each is a tool of its
+	// own, and its calls stream under its name.
+	Commands bool `json:"commands"`
 }
 
 // settingsOverlay is the --config overlay, the highest configuration layer
@@ -223,11 +229,11 @@ type toolSettings struct {
 func settingsOverlay() settings {
 	return settings{
 		DisabledProviders: disabledSources, EnabledProviders: []string{},
-		MCP:     mcpSettings{EnableProjectConfig: false, StartupTimeoutMs: 30000},
+		MCP:     mcpSettings{EnableProjectConfig: false, StartupTimeoutMs: 30000, NamespaceThreshold: 0, Shared: false},
 		Skills:  skillSettings{EnablePiUser: true},
 		Startup: startupSettings{CheckUpdate: false},
 		Dev:     devSettings{AutoQA: false},
-		Tools:   toolSettings{ApprovalMode: "yolo", Xdev: false},
+		Tools:   toolSettings{ApprovalMode: "yolo", Commands: false},
 	}
 }
 

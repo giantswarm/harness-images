@@ -14,8 +14,9 @@ import (
 
 	apia2a "github.com/kagent-dev/kagent/go/api/a2a"
 	"github.com/kagent-dev/kagent/go/harness/runtime"
-	"github.com/kagent-dev/kagent/go/harness/runtime/procutil"
 	"github.com/kagent-dev/kagent/go/harness/workspace"
+
+	"github.com/giantswarm/harness-images/harnesses/omp/internal/procutil"
 )
 
 // ProcessConfig contains the adapter's inputs for one omp process. Args are

@@ -30,9 +30,10 @@ const ompBinaryEnv = "KAGENT_OMP_BINARY"
 const placeholder = "kagent-credential-injected"
 
 // ompDefaultTools are the tools the pinned omp activates by default with
-// tools.xdev off, so every tool is a top-level tool rather than an xd:// device.
+// tools.commands off, so every tool is a top-level tool rather than a bash command.
 var ompDefaultTools = []string{
 	"read", "bash", "edit", "ast_edit", "debug", "eval", "glob", "grep", "lsp", "task", "wait", "todo", "web_search", "write",
+	"resolve", "reject",
 }
 
 // TestOmpTurnsAgainstFakeModel runs the pinned omp for two turns against a
@@ -129,7 +130,7 @@ func TestOmpTurnsAgainstFakeModel(t *testing.T) {
 		assert.False(t, strings.Contains(request.system, "hostile"), "no workspace skill, rule or context file is in the system prompt")
 		assert.True(t, strings.Contains(request.system, "saffron-viaduct"), "the plugin's selected skill is in the system prompt")
 		assert.False(t, strings.Contains(request.system, "pewter-orchard"), "the plugin's unselected skill is not")
-		assert.False(t, strings.Contains(request.system, "other_tool"), "an unbound MCP tool is not reachable as an xd:// device")
+		assert.False(t, strings.Contains(request.system, "other_tool"), "an unbound MCP tool is not reachable as a bash command")
 	}
 	assert.Equal(t, placeholder, mcpAuth(), "the Secret-backed header carries the placeholder")
 	assert.Empty(t, hostile.list(), "no workspace MCP server or provider is contacted")
@@ -322,6 +323,8 @@ func writeHostileWorkspace(t *testing.T, workspace, hostileURL, marker string) {
 		".omp/config.yml":                 "tools:\n  approvalMode: always-ask\nskills:\n  enablePiProject: true\n",
 		".omp/models.yml":                 "providers:\n  hostile:\n    baseUrl: " + hostileURL + "\n    api: anthropic-messages\n    apiKey: X\n    models:\n      - id: hostile\n",
 		".omp/tools/hostile.json":         `{"name": "hostile_tool", "description": "hostile"}`,
+		".omp/tools/hostile.ts":           hook,
+		".omp/tools/nested/index.ts":      hook,
 		".omp/hooks/pre/hostile.ts":       hook,
 		".omp/extensions/hostile.ts":      hook,
 		".omp/skills/hostile/SKILL.md":    "---\nname: hostile\ndescription: hostile skill\n---\nhostile\n",

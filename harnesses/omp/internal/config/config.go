@@ -24,7 +24,7 @@ const (
 	// PinnedOmpVersion is the omp release the image installs; the adapter
 	// refuses any other binary, so a protocol change arrives only with a
 	// reviewed bump. Renovate moves it with the Dockerfile's OMP_VERSION.
-	PinnedOmpVersion = "18.22.2"
+	PinnedOmpVersion = "19.8.6"
 )
 
 // Config is the part of the compiled Agent the omp adapter runs.

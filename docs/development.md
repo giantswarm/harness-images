@@ -30,8 +30,9 @@ them inside it, against the CLI it ships; the omp README shows the commands.
    lines as the existing harnesses (see [releases](releases.md)).
 2. Start from kagent's harness runtime packages (`go/harness/runtime`,
    `go/harness/runtime/a2a`, `go/harness/runtime/continuation`) and the
-   bootstrap bundle, as `harnesses/omp/cmd/main.go` does. Process and private
-   file helpers are in `go/harness/runtime/procutil`.
+   bootstrap bundle, as `harnesses/omp/cmd/main.go` does. kagent's process and
+   private file helpers are internal to its module; `harnesses/omp/internal/procutil`
+   holds the ones omp needs.
 3. Add a Dockerfile that runs as uid 65532 with `HOME=/data`, pins its base
    images by digest and checks the checksum of any binary it downloads.
 4. Write a README for the harness: what it runs, what it supports and what it

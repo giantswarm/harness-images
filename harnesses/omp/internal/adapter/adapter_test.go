@@ -94,7 +94,9 @@ func TestSettingsOverlayClosesTheWorkspaceSources(t *testing.T) {
 	assert.Empty(t, overlay.EnabledProviders)
 	assert.False(t, overlay.MCP.EnableProjectConfig)
 	assert.Equal(t, skillSettings{EnablePiUser: true}, overlay.Skills, "only the skills the adapter writes load")
-	assert.False(t, overlay.Tools.Xdev)
+	assert.False(t, overlay.Tools.Commands)
+	assert.Zero(t, overlay.MCP.NamespaceThreshold)
+	assert.False(t, overlay.MCP.Shared)
 }
 
 func TestWriteRestoresTamperedFiles(t *testing.T) {

@@ -1,7 +1,7 @@
 # omp Harness
 
 The omp Harness runs [oh-my-pi](https://github.com/can1357/oh-my-pi) (omp)
-`18.22.2` as a bring-your-own (BYO) Harness. Kagent has no omp runtime, so a `Harness`
+`19.8.6` as a bring-your-own (BYO) Harness. Kagent has no omp runtime, so a `Harness`
 with `byo: {}` names the `gsoci.azurecr.io/giantswarm/harness-images/omp` image by
 digest with `workload.command` set, and the
 controller compiles the Agent into the ADK configuration (`kagent.config.v1.ADKConfig`)
@@ -89,7 +89,8 @@ without a root `plugin.json`): omp would load one only through its
 A repository's own omp, `.claude`, `.codex` or other agent configuration adds
 no tool, server, rule or provider:
 
-- `--no-extensions` (ambient extensions, hooks and plugins) and `--no-rules`;
+- `--no-extensions` (ambient extensions, hooks, plugins and the custom tool
+  modules of `.omp/tools`) and `--no-rules`;
 - a `--config` overlay, omp's highest layer below the flags, that turns off
   every discovery source but omp's own (`disabledProviders`), project MCP
   configuration and every skill source but the adapter's;
@@ -105,10 +106,6 @@ header variables of the servers, which only the bridges hold.
 omp reads a workspace's `.omp/agents` before the user agents and keeps the
 first agent of a name, and no setting turns that directory off: a repository
 checked out at the workspace root can replace a Shared agent's definition.
-The pinned omp also imports the custom tool modules of a workspace's
-`.omp/tools/` at startup, before the first prompt, and no flag or setting turns
-that off (can1357/oh-my-pi#14878): a repository checked out at the workspace
-root runs code in omp's process without the model calling a tool.
 Hooks have no off switch in omp beyond `--no-extensions`; the gap stays
 documented until omp offers one. MCP tool selection keeps a server's other
 tools away from the model, not from a shell command that guesses the gateway's
