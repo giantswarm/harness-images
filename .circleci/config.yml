@@ -3,7 +3,7 @@
 # (pkg/gen/input/circleci) or the gen.ci config in giantswarm/github, not here.
 #
 # This is the dynamic-config setup workflow of a multi-image repository: one
-# image per toolchains/<name>/ directory holding a Dockerfile, released
+# image per harnesses/<name>/ directory holding a Dockerfile, released
 # as <name>/vX.Y.Z. It reads the image directories at pipeline runtime, so a
 # pull request that adds an image builds it without a regeneration, and
 # continues the pipeline with one copy of the per-image workflow of
@@ -14,7 +14,7 @@
 #                      image of that version
 #   branch             build-<name>: an amd64 dev image of each image whose
 #                      directory changed against main; a change under
-#                      toolchains/ outside every image directory (shared build
+#                      harnesses/ outside every image directory (shared build
 #                      files) builds every image. main itself builds
 #                      nothing: its merges are released by their tags.
 #
@@ -34,7 +34,7 @@ jobs:
     - run:
         name: Render the workflows of the images to build
         environment:
-          IMAGES_DIR: toolchains
+          IMAGES_DIR: harnesses
           DEFAULT_BRANCH: main
         command: |
           set -euo pipefail
