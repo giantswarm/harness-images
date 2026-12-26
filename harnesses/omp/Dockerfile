@@ -21,7 +21,7 @@ RUN --mount=type=cache,target=/root/go/pkg/mod,rw \
     CGO_ENABLED=0 GOOS=${TARGETOS:-linux} GOARCH=${TARGETARCH} \
     go build -trimpath -o /kagent-omp ./cmd
 
-FROM alpine:3.24@sha256:f59abe656b692d901e184be3445e084786602108599d2a51d229c0f5a48c71bf
+FROM alpine:3.25@sha256:deacde40308b959536d03736c06b3d40e090189155a25fe244ec5c606cf9dc2e
 ARG OMP_VERSION=19.8.6
 ARG OMP_AMD64_SHA256=15b6c17bb84d03010cf2fc77a3cf2ad1ad95f3a7794a6286e6d589cd3f97ed87
 ARG OMP_ARM64_SHA256=5cdf7ada1f740daa840b324d1bc2d4b81719ce5d02df8fbacbd612af64620c25
