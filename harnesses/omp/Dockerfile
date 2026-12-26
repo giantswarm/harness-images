@@ -1,7 +1,7 @@
 # The build context is the repository's harnesses/ directory.
 ARG BASE_IMAGE_REGISTRY=cgr.dev
 ARG BUILDPLATFORM
-FROM --platform=$BUILDPLATFORM ${BASE_IMAGE_REGISTRY}/chainguard/go:latest@sha256:2ba57c427ac6635ac4f47ac546fd8d9277432bec159a93adce288a594b16269b AS builder
+FROM --platform=$BUILDPLATFORM ${BASE_IMAGE_REGISTRY}/chainguard/go:latest@sha256:659a38146788666e1e2fe54c432e2138850c031384dc34d2c5168a4576e402d4 AS builder
 ARG TARGETARCH
 ARG TARGETOS
 
