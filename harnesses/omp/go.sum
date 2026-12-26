@@ -99,8 +99,8 @@ github.com/envoyproxy/protoc-gen-validate v1.3.3 h1:MVQghNeW+LZcmXe7SY1V36Z+WFMD
 github.com/envoyproxy/protoc-gen-validate v1.3.3/go.mod h1:TsndJ/ngyIdQRhMcVVGDDHINPLWB7C82oDArY51KfB0=
 github.com/felixge/httpsnoop v1.1.0 h1:3YtUj32ZZkqZtt3sZZsClsymw/QDuVfpNhoA31zeORc=
 github.com/felixge/httpsnoop v1.1.0/go.mod h1:Zqxgdd+1Rkcz8euOqdr7lqgCRJztwr5hp9vDSi5UZCE=
-github.com/giantswarm/kagent-upstream/go v0.0.0-20261224041552-774ea7a1ea02 h1:iDjA2WUaoKtBu96105wgpRhJLYZGbziyitxb60ssBt0=
-github.com/giantswarm/kagent-upstream/go v0.0.0-20261224041552-774ea7a1ea02/go.mod h1:uOb+opePhvqAr0mlpzqw+DepooUJvMtPGG6Yl5agYGI=
+github.com/giantswarm/kagent-upstream/go v0.0.0-20261225050027-f8643253c61b h1:LwesJjzw5QuGFo1+8mHoPxoEUp8ftrDmyRL4Ng2QCxg=
+github.com/giantswarm/kagent-upstream/go v0.0.0-20261225050027-f8643253c61b/go.mod h1:uOb+opePhvqAr0mlpzqw+DepooUJvMtPGG6Yl5agYGI=
 github.com/giantswarm/substrate v0.0.0-20261222232748-3bc550972df0 h1:buvJIwatHEkd2Fv6tKEwnNW6sVNHJImU6Mlslp9mCag=
 github.com/giantswarm/substrate v0.0.0-20261222232748-3bc550972df0/go.mod h1:57FKROxCMA0fvJOCOd7besMEH2LqU7ps5yXNE8Fzz2U=
 github.com/glebarez/go-sqlite v1.23.0 h1:FyhIq4jqmgphQAUlY79zPldYGwISEZikaDfhiGWkkaI=
