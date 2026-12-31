@@ -3,7 +3,7 @@ module github.com/giantswarm/harness-images/harnesses/omp
 go 1.27.5
 
 require (
-	github.com/a2aproject/a2a-go/v2 v2.9.1-0.20261207153336-1f826801fc88
+	github.com/a2aproject/a2a-go/v2 v2.9.1-0.20261229095237-2b2d7dea5a5c
 	github.com/kagent-dev/kagent/go v0.0.0-00010101000000-000000000000
 	github.com/modelcontextprotocol/go-sdk v1.9.1
 	github.com/stretchr/testify v1.12.1
