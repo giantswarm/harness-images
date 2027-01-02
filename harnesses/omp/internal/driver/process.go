@@ -172,7 +172,9 @@ func (d *ProcessDriver) start(ctx context.Context, continuationID, directory str
 		args = append(args, "--resume", continuationID)
 	}
 	command := exec.Command(executable, args...)
-	command.Dir, command.Env = directory, workspace.TrustMirrors(workspace.DispatchFrom(ctx), d.config.Environment)
+	// omp's git trusts the mirrors, which belong to the volume's owner, and
+	// commits as the person of the turn.
+	command.Dir, command.Env = directory, apia2a.WithGitIdentity(workspace.TrustMirrors(workspace.DispatchFrom(ctx), d.config.Environment), apia2a.PersonOfTurn(ctx))
 	procutil.ConfigureProcessGroup(command)
 	stdin, err := command.StdinPipe()
 	if err != nil {
